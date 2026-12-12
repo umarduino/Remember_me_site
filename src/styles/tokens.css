@@ -1,0 +1,126 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* === Tokens === */
+
+:root {
+  /* Theme colours. applyTheme() in the store swaps these five at runtime. */
+  --vanilla:      #FFFDD0;
+  --cream:        #FAF7F0;
+  --sage:         #8AB49A;
+  --sage-light:   #E6F0E9;
+  --rose:         #D4848A;
+  --cream-dark:   #EEE8DC;
+
+  /* Paper. One warm ink ramp for text, hairlines and fills. */
+  --text:         #1F1B16;
+  --text-2:       #5E554A;
+  --text-3:       #736A5F;
+  --border:       rgba(31, 27, 22, 0.09);
+  --border-strong: rgba(31, 27, 22, 0.18);
+  --fill:         rgba(31, 27, 22, 0.05);
+  --fill-strong:  rgba(31, 27, 22, 0.13);
+  --white:        #FFFFFF;
+  --surface:      var(--white);
+
+  /* Accent. --accent is a fill, --accent-ink is the same hue dark enough to read as text. */
+  --accent:       var(--sage);
+  --accent-ink:   #4A7D62;
+  --rose-ink:     #8A3A44;
+  --rose-fill:    #B27075;
+  --sage-mid:     var(--accent-ink);
+  --rose-light:   rgba(212, 132, 138, 0.14);
+  --focus-ring:   rgba(138, 180, 154, 0.32);
+
+  /* Type. Manrope carries the interface; Fraunces gives titles an editorial voice. */
+  --font-ui: 'Manrope', system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', 'Noto Sans', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --font-display: 'Fraunces', 'Iowan Old Style', 'Palatino Linotype', Georgia, serif;
+
+  /* Motion. One curve for everything. */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease: var(--ease-out);
+}
+
+@supports (color: color-mix(in srgb, red, blue)) {
+  :root {
+    --surface:    color-mix(in srgb, #fff 80%, var(--cream));
+    --accent-ink: color-mix(in srgb, var(--sage) 55%, var(--text));
+    --rose-ink:   color-mix(in srgb, var(--rose) 45%, var(--text));
+    --rose-fill:  color-mix(in srgb, var(--rose) 78%, var(--text));
+    --rose-light: color-mix(in srgb, var(--rose) 14%, transparent);
+    --focus-ring: color-mix(in srgb, var(--sage) 32%, transparent);
+  }
+}
+
+html.dark {
+  --text:         #EFE9DE;
+  --text-2:       #B5AEA3;
+  --text-3:       #9A9388;
+  --border:       rgba(239, 233, 222, 0.10);
+  --border-strong: rgba(239, 233, 222, 0.20);
+  --fill:         rgba(239, 233, 222, 0.07);
+  --fill-strong:  rgba(239, 233, 222, 0.14);
+  --white:        #2A2635;
+  --surface:      #2A2635;
+  --accent-ink:   var(--sage);
+  --rose-ink:     #DA9BA1;
+  --rose-fill:    #DA9BA1;
+  --rose-light:   rgba(212, 132, 138, 0.16);
+  --focus-ring:   rgba(106, 158, 126, 0.40);
+}
+
+@supports (color: color-mix(in srgb, red, blue)) {
+  html.dark {
+    --surface:    color-mix(in srgb, var(--cream) 94%, #fff);
+    --rose-ink:   color-mix(in srgb, var(--rose) 70%, #fff);
+    --rose-fill:  color-mix(in srgb, var(--rose) 70%, #fff);
+    --rose-light: color-mix(in srgb, var(--rose) 16%, transparent);
+    --focus-ring: color-mix(in srgb, var(--sage) 40%, transparent);
+  }
+}
+
+/* === Reset === */
+
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+html { font-size: 16px; -webkit-text-size-adjust: 100%; }
+body {
+  font-family: var(--font-ui);
+  font-weight: 400;
+  color: var(--text);
+  background: var(--vanilla);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  min-height: 100dvh;
+  overflow: hidden;
+}
+button, input, textarea, select { font-family: inherit; color: inherit; letter-spacing: 0; }
+button { -webkit-tap-highlight-color: transparent; }
+
+::selection { background: rgba(31, 27, 22, 0.16); }
+html.dark ::selection { background: rgba(239, 233, 222, 0.22); }
+:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 2px; }
+
+/* === Shared bits === */
+
+.num { font-variant-numeric: tabular-nums; }
+
+/* Skeleton, while a nudge or a remote value is loading */
+.skeleton {
+  background: linear-gradient(90deg, var(--fill) 25%, var(--fill-strong) 50%, var(--fill) 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.4s infinite;
+  border-radius: 8px;
+}
+
+/* === Keyframes === */
+
+@keyframes rise         { from { opacity: 0; transform: translateY(8px) }   to { opacity: 1; transform: translateY(0) } }
+@keyframes fade-in      { from { opacity: 0 }                               to { opacity: 1 } }
+@keyframes sheet-up     { from { transform: translateY(100%) }              to { transform: translateY(0) } }
+@keyframes pop          { from { opacity: 0; transform: scale(0.94) }       to { opacity: 1; transform: scale(1) } }
+@keyframes sticker-pop  { from { opacity: 0; transform: scale(0.6) }        to { opacity: 1; transform: scale(1) } }
+@keyframes shimmer      { from { background-position: 200% 0 }               to { background-position: -200% 0 } }
+
+.animate-rise         { animation: rise .3s var(--ease-out) both; }
+.animate-sticker-pop { display: inline-block; animation: sticker-pop .24s var(--ease-out) both; }
