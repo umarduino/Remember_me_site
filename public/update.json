@@ -1,0 +1,15 @@
+{
+  "version": "2.2.0",
+  "versionCode": 7,
+  "notes": [
+    "Cloud sync: sign in with your Remember Me website account.",
+    "Entries and notebooks merge between your phone and the website.",
+    "Sync status and a manual refresh live in Your Space.",
+    "In-app update checks with one-tap download and install.",
+    "Your glass theme, sounds, reminders and time capsules are unchanged."
+  ],
+  "apkUrl": "https://github.com/umarduino/Remember_me_site/releases/latest/download/RememberMe.apk",
+  "sha256": "0fa67ee386e5973d2de28629edef5a9d472144d0f21e1171e4c0506ac15f697a",
+  "sizeBytes": 92423380,
+  "publishedAt": "2026-12-13T06:58:47Z"
+}
