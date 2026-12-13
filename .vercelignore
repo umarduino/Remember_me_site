@@ -1,0 +1,7 @@
+.env*
+node_modules
+dist
+.vercel
+.expo
+*.log
+.DS_Store
