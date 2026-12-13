@@ -8,6 +8,7 @@ dist
 {src/
 *.zip
 .expo/
+.vercel/
 *.log
 .DS_Store
 .vscode
