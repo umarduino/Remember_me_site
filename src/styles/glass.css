@@ -1101,6 +1101,351 @@ html.dark .entry-modal > div:first-child > div {
 
 html.dark .toggle { background: rgba(239, 233, 222, 0.16); }
 
+/* ── A letter for Ammu ─────────────────────────────────────── */
+
+.letter-banner {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  padding: 16px 16px 15px;
+  border-radius: 24px;
+  border: 1px solid var(--glass-edge);
+  background:
+    radial-gradient(130% 100% at 0% 0%, color-mix(in srgb, var(--rose) 16%, transparent) 0%, transparent 52%),
+    radial-gradient(120% 100% at 100% 0%, color-mix(in srgb, var(--vanilla) 60%, transparent) 0%, transparent 55%),
+    linear-gradient(158deg, rgba(255, 255, 255, 0.55) 0%, rgba(255, 255, 255, 0.10) 40%, rgba(255, 255, 255, 0.02) 64%, rgba(255, 255, 255, 0.18) 100%),
+    color-mix(in srgb, var(--cream) 74%, transparent);
+  -webkit-backdrop-filter: blur(22px) saturate(165%) brightness(1.02);
+  backdrop-filter: blur(22px) saturate(165%) brightness(1.02);
+  box-shadow:
+    0 18px 44px rgba(31, 27, 22, 0.12),
+    0 4px 14px rgba(31, 27, 22, 0.05),
+    inset 0 1px 0 rgba(255, 255, 255, 0.86),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.20);
+  animation: rise 0.55s var(--ease-out) both;
+}
+
+/* A soft rose light breathing behind the paper. */
+.letter-banner::before {
+  content: '';
+  position: absolute;
+  top: -46%;
+  right: -30%;
+  width: 78%;
+  height: 120%;
+  border-radius: 50%;
+  pointer-events: none;
+  z-index: 0;
+  background: radial-gradient(circle, color-mix(in srgb, var(--rose) 26%, transparent) 0%, transparent 68%);
+  filter: blur(26px);
+  opacity: 0.65;
+  animation: letter-breathe 9s ease-in-out infinite;
+}
+
+/* The bright touch of light along the top bevel. */
+.letter-banner::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 10%;
+  right: 10%;
+  height: 1px;
+  pointer-events: none;
+  z-index: 1;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.9), transparent);
+}
+
+@keyframes letter-breathe {
+  0%, 100% { opacity: 0.45; transform: scale(1); }
+  50%      { opacity: 0.8;  transform: scale(1.08); }
+}
+
+html.dark .letter-banner {
+  background:
+    radial-gradient(130% 100% at 0% 0%, color-mix(in srgb, var(--rose) 15%, transparent) 0%, transparent 52%),
+    radial-gradient(120% 100% at 100% 0%, color-mix(in srgb, var(--vanilla) 10%, transparent) 0%, transparent 55%),
+    linear-gradient(158deg, rgba(255, 255, 255, 0.13) 0%, rgba(255, 255, 255, 0.03) 40%, rgba(255, 255, 255, 0) 64%, rgba(255, 255, 255, 0.06) 100%),
+    color-mix(in srgb, #1d1a23 78%, transparent);
+  border-color: rgba(255, 255, 255, 0.15);
+  box-shadow:
+    0 22px 48px rgba(0, 0, 0, 0.44),
+    0 4px 14px rgba(0, 0, 0, 0.20),
+    inset 0 1px 0 rgba(255, 255, 255, 0.16),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.04);
+}
+
+html.dark .letter-banner::after {
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.28), transparent);
+}
+
+.letter-head {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding-right: 27px;
+}
+
+.letter-seal {
+  width: 42px;
+  height: 42px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 13px;
+  overflow: hidden;
+  background: #FFFDD0;
+  box-shadow:
+    0 3px 10px rgba(31, 27, 22, 0.12),
+    inset 0 0 0 1px rgba(31, 27, 22, 0.09);
+}
+
+.letter-seal svg { display: block; width: 100%; height: 100%; }
+
+html.dark .letter-seal {
+  box-shadow:
+    0 3px 10px rgba(0, 0, 0, 0.32),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.12);
+}
+
+.letter-headings { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+
+.letter-eyebrow {
+  font-family: var(--font-ui);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.15em;
+  text-transform: uppercase;
+  color: var(--rose-ink);
+}
+
+.letter-title {
+  font-family: var(--font-display);
+  font-size: 22px;
+  font-weight: 500;
+  line-height: 1.15;
+  letter-spacing: -0.02em;
+  color: var(--text);
+}
+
+.letter-close {
+  position: absolute;
+  top: 9px;
+  right: 9px;
+  z-index: 3;
+  width: 27px;
+  height: 27px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid var(--glass-edge-soft);
+  background: var(--glass-fill-soft);
+  color: var(--muted);
+  font-family: var(--font-ui);
+  font-size: 17px;
+  line-height: 1;
+  cursor: pointer;
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55);
+  transition: color 0.18s var(--ease), background 0.18s var(--ease), transform 0.14s var(--ease);
+}
+
+@media (hover: hover) {
+  .letter-close:hover { color: var(--text); background: var(--glass-fill); }
+}
+.letter-close:active { transform: scale(0.92); }
+
+.letter-body {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin-top: 13px;
+}
+
+.letter-salutation {
+  font-family: var(--font-display);
+  font-size: 19px;
+  font-style: italic;
+  font-weight: 500;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+
+.letter-body p:not(.letter-salutation) {
+  font-family: var(--font-ui);
+  font-size: 12.8px;
+  font-weight: 500;
+  line-height: 1.72;
+  color: var(--text-2);
+}
+
+.letter-rule {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 14px 0 9px;
+  color: color-mix(in srgb, var(--rose) 72%, var(--text-2));
+}
+
+.letter-rule span {
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--rose) 38%, transparent));
+}
+
+.letter-rule span:last-child {
+  background: linear-gradient(90deg, color-mix(in srgb, var(--rose) 38%, transparent), transparent);
+}
+
+.letter-signature {
+  position: relative;
+  z-index: 2;
+  font-family: var(--font-display);
+  font-size: 16.5px;
+  font-style: italic;
+  letter-spacing: -0.01em;
+  color: var(--text);
+}
+
+.letter-download {
+  position: relative;
+  z-index: 2;
+  margin-top: 14px;
+  padding: 12px;
+  border-radius: 17px;
+  border: 1px solid var(--glass-edge-soft);
+  background:
+    linear-gradient(160deg, rgba(255, 255, 255, 0.42) 0%, rgba(255, 255, 255, 0.06) 60%, rgba(255, 255, 255, 0.14) 100%),
+    color-mix(in srgb, var(--cream) 34%, transparent);
+  -webkit-backdrop-filter: blur(14px) saturate(150%);
+  backdrop-filter: blur(14px) saturate(150%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55);
+}
+
+html.dark .letter-download {
+  background:
+    linear-gradient(160deg, rgba(255, 255, 255, 0.10) 0%, rgba(255, 255, 255, 0.02) 60%, rgba(255, 255, 255, 0.04) 100%),
+    color-mix(in srgb, #1d1a23 58%, transparent);
+  border-color: rgba(255, 255, 255, 0.10);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10);
+}
+
+.letter-download-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-bottom: 10px;
+}
+
+.letter-download-icon {
+  width: 32px;
+  height: 32px;
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  color: var(--rose-ink);
+  background: color-mix(in srgb, var(--rose) 14%, transparent);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.40);
+}
+
+.letter-download-title {
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.letter-download-sub {
+  font-family: var(--font-ui);
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--muted);
+}
+
+.letter-download-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  width: 100%;
+  min-height: 42px;
+  padding: 10px 14px;
+  border-radius: 13px;
+  border: 1px solid rgba(255, 255, 255, 0.26);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--rose-ink) 86%, #fff) 0%, var(--rose-ink) 100%);
+  color: #fff;
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.005em;
+  text-decoration: none;
+  box-shadow:
+    0 8px 20px color-mix(in srgb, var(--rose-ink) 26%, transparent),
+    inset 0 1px 0 rgba(255, 255, 255, 0.30),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.08);
+  transition: filter 0.18s var(--ease), transform 0.14s var(--ease);
+}
+
+@media (hover: hover) {
+  .letter-download-btn:hover { filter: brightness(1.05); }
+}
+.letter-download-btn:active { transform: scale(0.99); }
+
+html.dark .letter-download-btn {
+  color: #2A0E12;
+  background: linear-gradient(180deg, color-mix(in srgb, var(--rose-ink) 86%, #fff) 0%, var(--rose-ink) 100%);
+  box-shadow:
+    0 8px 22px rgba(0, 0, 0, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+
+.letter-download-meta {
+  margin-top: 8px;
+  font-family: var(--font-ui);
+  font-size: 9.5px;
+  font-weight: 500;
+  line-height: 1.55;
+  text-align: center;
+  color: var(--muted);
+}
+
+.letter-open-chip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 14px;
+  border: 1px solid var(--glass-edge-soft);
+  background: var(--glass-fill-soft);
+  color: var(--text-2);
+  font-family: var(--font-ui);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  -webkit-backdrop-filter: blur(14px) saturate(150%);
+  backdrop-filter: blur(14px) saturate(150%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.50);
+  transition: background 0.18s var(--ease), transform 0.14s var(--ease);
+}
+
+.letter-open-chip svg { color: var(--rose-ink); }
+.letter-open-chip span { color: var(--accent-ink); font-weight: 700; }
+.letter-open-chip:active { transform: scale(0.99); }
+
+@media (hover: hover) {
+  .letter-open-chip:hover { background: var(--glass-fill); }
+}
+
 /* ── Desktop frame ─────────────────────────────────────────── */
 
 @media (min-width: 500px) {

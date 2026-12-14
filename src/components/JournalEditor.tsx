@@ -5,6 +5,7 @@ import { MoodPetals } from './MoodPetals'
 import { TagPill } from './index'
 import { countWords, extractTags } from '@/lib/utils'
 import { CheckIcon, HourglassIcon, NotebookIcon } from './Icons'
+import { LetterBanner } from './LetterBanner'
 import type { MoodKey } from '@/types'
 
 // ─── Entry saved toast ────────────────────────────────────────────────────────
@@ -70,6 +71,8 @@ export function JournalEditor() {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }} className="animate-fade-up">
+
+      <LetterBanner />
 
       {/* On this day */}
       {onThisDay && (
