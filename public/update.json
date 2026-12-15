@@ -1,14 +1,14 @@
 {
-  "version": "2.2.1",
-  "versionCode": 8,
+  "version": "2.2.2",
+  "versionCode": 11,
   "notes": [
-    "Google sign-in: continue with the same account as the website.",
-    "Fixed the browser hand-off so Google returns you to the app signed in.",
-    "Your entries and notebooks merge both ways between phone and website.",
-    "Glass theme, flower logo, kawaii sounds, reminders and time capsules are unchanged."
+    "Fresh launches start with a clean time-capsule date while saved drafts stay.",
+    "Liquid-glass refresh across the app matches the website in light and dark mode.",
+    "Fixed inset shadow artifacts on glass cards.",
+    "Reminders, time capsules, flower mark, kawaii sounds and two-way sync are unchanged."
   ],
   "apkUrl": "https://github.com/umarduino/Remember_me_site/releases/latest/download/RememberMe.apk",
-  "sha256": "551e9268bbacbd9eb192bbe680ca727ed98d9ed04ebb4a4465d0b9b43b738595",
-  "sizeBytes": 92480467,
-  "publishedAt": "2026-12-14T11:55:00Z"
+  "sha256": "8078c093d845fe5affa49609c8d58a9b0385bcef87547c5187857ce136d2fdc1",
+  "sizeBytes": 92487775,
+  "publishedAt": "2026-12-15T14:25:34Z"
 }
