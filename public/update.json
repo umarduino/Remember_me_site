@@ -1,14 +1,13 @@
 {
-  "version": "2.2.2",
-  "versionCode": 11,
+  "version": "2.2.3",
+  "versionCode": 13,
   "notes": [
-    "Fresh launches start with a clean time-capsule date while saved drafts stay.",
-    "Liquid-glass refresh across the app matches the website in light and dark mode.",
-    "Fixed inset shadow artifacts on glass cards.",
-    "Reminders, time capsules, flower mark, kawaii sounds and two-way sync are unchanged."
+    "Garden Year view now colors every day with its saved mood again.",
+    "Year view opens on recent months so new entries are visible right away.",
+    "Liquid-glass look, time-capsule reset, flower mark, kawaii sounds, reminders and sync are unchanged."
   ],
   "apkUrl": "https://github.com/umarduino/Remember_me_site/releases/latest/download/RememberMe.apk",
-  "sha256": "8078c093d845fe5affa49609c8d58a9b0385bcef87547c5187857ce136d2fdc1",
-  "sizeBytes": 92487775,
-  "publishedAt": "2026-12-15T14:25:34Z"
+  "sha256": "c7c3464f00cdb4a5bd334f180c87d1eda26ce39134438f5e13b7001100281ff3",
+  "sizeBytes": 92488231,
+  "publishedAt": "2026-12-17T06:27:54Z"
 }
