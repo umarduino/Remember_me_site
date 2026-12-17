@@ -1,7 +1,7 @@
 # Remember Me — Project Handover & Operations Guide
 
-**Last updated:** 2026-12-14  
-**Current public release:** `2.2.1` (versionCode `8`)  
+**Last updated:** 2026-12-17  
+**Current public release:** `2.2.3` (versionCode `13`)  
 **Live website:** <https://remember-me-journal.vercel.app/>  
 **Shared backend:** Supabase project `adrfgcqwwmzcfyofcjfo`  
 **Android package:** `com.umo.rememberme`
@@ -56,10 +56,10 @@ After approval, rebuild/finalize the release, verify it, then follow the release
 | Website | <https://remember-me-journal.vercel.app/> |
 | Website repository | `umarduino/Remember_me_site`, branch `main`, public |
 | App repository | `umarduino/Remember_me_app`, branch `main`, private |
-| Release that produced v2.2.1 | App `c4afa5b`; website `81883e4` plus letter commit `d386422` |
-| Live release | GitHub release `v2.2.1` in `umarduino/Remember_me_site` |
-| Live APK size | `92,480,467` bytes |
-| Live APK SHA-256 | `551e9268bbacbd9eb192bbe680ca727ed98d9ed04ebb4a4465d0b9b43b738595` |
+| Release that produced v2.2.3 | App `307fa5d` (includes Garden Year fix `7991f56`); website `053eb36` |
+| Live release | GitHub release `v2.2.3` in `umarduino/Remember_me_site` |
+| Live APK size | `92,488,231` bytes |
+| Live APK SHA-256 | `c7c3464f00cdb4a5bd334f180c87d1eda26ce39134438f5e13b7001100281ff3` |
 | Update manifest | <https://remember-me-journal.vercel.app/update.json> |
 | Latest APK URL | <https://github.com/umarduino/Remember_me_site/releases/latest/download/RememberMe.apk> |
 | Letter APK link | <https://www.mediafire.com/file/vlm1818auhuk3v2/RememberMe-2.2.1.apk/file> |
@@ -69,7 +69,7 @@ After approval, rebuild/finalize the release, verify it, then follow the release
 | App certificate SHA-256 | `FA:C6:17:45:DC:09:03:78:6F:B9:ED:E6:2A:96:2B:39:9F:73:48:F0:BB:6F:89:9B:83:32:66:75:91:03:3B:9C` |
 | Android support | Android 7.0+ (`minSdk 24`), current build targetSdk 36 |
 
-The v2.2.1 release was verified on a physical device, including the updater path from 2.2.0 to 2.2.1 and Google sign-in returning from Chrome to the app. There is no pending preview at the time of writing.
+The v2.2.3 release was verified end-to-end on the Android emulator, including the updater path from 2.2.3-preview.1 (versionCode 12) to 2.2.3 (versionCode 13), with the saved draft and entry preserved. The v2.2.1 physical-device check also verified Google sign-in returning from Chrome to the app. There is no pending preview at the time of writing.
 
 ---
 
@@ -131,7 +131,7 @@ Android app
 
 ### Why `C:\rm` exists
 
-The repository's own `android/` folder is stale (it contains v2.0.0 / versionCode 5) and is ignored by Git. The working native project used for 2.2.1 is `C:\rm\android`. Do not build from the repository's `android/` folder and assume it is current.
+The repository's own `android/` folder is stale (it contains v2.0.0 / versionCode 5) and is ignored by Git. The working native project used for current builds is `C:\rm\android`. Do not build from the repository's `android/` folder and assume it is current.
 
 The app repository is still the source of truth for JavaScript/TypeScript, assets, and `app.json`. Before every build, sync those into `C:\rm`, then build from `C:\rm\android`. A successful build in `C:\rm` means nothing for source control until the same source changes are committed in `C:\Users\umerq\Desktop\remember-me-app`.
 
@@ -491,15 +491,17 @@ File: `src/lib/updateService.ts`
 
 ```json
 {
-  "version": "2.2.1",
-  "versionCode": 8,
+  "version": "2.2.3",
+  "versionCode": 13,
   "notes": [
-    "Short user-facing change note."
+    "Garden Year view now colors every day with its saved mood again.",
+    "Year view opens on recent months so new entries are visible right away.",
+    "Liquid-glass look, time-capsule reset, flower mark, kawaii sounds, reminders and sync are unchanged."
   ],
   "apkUrl": "https://github.com/umarduino/Remember_me_site/releases/latest/download/RememberMe.apk",
-  "sha256": "551e9268bbacbd9eb192bbe680ca727ed98d9ed04ebb4a4465d0b9b43b738595",
-  "sizeBytes": 92480467,
-  "publishedAt": "2026-12-14T11:55:00Z"
+  "sha256": "c7c3464f00cdb4a5bd334f180c87d1eda26ce39134438f5e13b7001100281ff3",
+  "sizeBytes": 92488231,
+  "publishedAt": "2026-12-17T06:27:54Z"
 }
 ```
 
@@ -512,7 +514,7 @@ The current live manifest is exactly this release. Keep `sha256` lowercase hex a
 - The GitHub release must be a full, non-draft, non-prerelease release in **`umarduino/Remember_me_site`**, with an asset named exactly **`RememberMe.apk`**.
 - The release must be the repository's “latest” release for the stable download URL to resolve.
 - Once a release is live, do not replace its APK asset in place if clients may be downloading it. Ship a new higher version instead.
-- The updater can only be tested fully after the manifest and asset are live. The 2.2.0 → 2.2.1 path was tested successfully; repeat that on a spare device/test account before announcing a future release.
+- The updater can only be tested fully after the manifest and asset are live. The 2.2.0 → 2.2.1 and 2.2.3-preview.1 → 2.2.3 paths were tested successfully; repeat that on a spare device/test account before announcing a future release.
 
 ---
 
@@ -762,10 +764,10 @@ Use a preview suffix and monotonically increasing integer codes:
 
 | Stage | versionName | versionCode |
 |---|---|---|
-| Current live | `2.2.1` | `8` |
-| First preview | `2.2.2-preview.1` | `9` |
-| Second preview | `2.2.2-preview.2` | `10` |
-| Approved final | `2.2.2` | `11` |
+| Preview used for 2.2.3 | `2.2.3-preview.1` | `12` |
+| Current live | `2.2.3` | `13` |
+| Next preview (example) | `2.2.4-preview.1` | `14` |
+| Next approved final (example) | `2.2.4` | `15` |
 
 The final must be higher than the highest preview the tester installed, otherwise the in-app updater cannot offer it and Android may refuse a downgrade.
 
@@ -936,7 +938,7 @@ Do not “helpfully” publish while waiting.
 2. Check `git status` in both repositories. Do not overwrite uncommitted user work.
 3. Confirm current live state:
    - `update.json` version/versionCode/hash
-   - latest GitHub release `v2.2.1`
+   - latest GitHub release `v2.2.3`
    - live letter and MediaFire link
    - App Links verification if auth is involved
 4. Use a dedicated test account and test data only.
