@@ -1,8 +1,8 @@
 # Remember Me — Project Handover & Operations Guide
 
 **Last updated:** 2026-12-18
-**Current public release:** `2.2.3` (versionCode `13`)  
-**Pending preview:** `2.2.4-preview.1` (versionCode `14`) — per-account isolation fix; not published.
+**Current public release:** `2.2.4` (versionCode `16`)
+**Pending preview:** none.
 **Live website:** <https://remember-me-journal.vercel.app/>  
 **Shared backend:** Supabase project `adrfgcqwwmzcfyofcjfo`  
 **Android package:** `com.umo.rememberme`
@@ -70,7 +70,7 @@ After approval, rebuild/finalize the release, verify it, then follow the release
 | App certificate SHA-256 | `FA:C6:17:45:DC:09:03:78:6F:B9:ED:E6:2A:96:2B:39:9F:73:48:F0:BB:6F:89:9B:83:32:66:75:91:03:3B:9C` |
 | Android support | Android 7.0+ (`minSdk 24`), current build targetSdk 36 |
 
-The v2.2.3 release was verified end-to-end on the Android emulator, including the updater path from 2.2.3-preview.1 (versionCode 12) to 2.2.3 (versionCode 13), with the saved draft and entry preserved. The v2.2.1 physical-device check also verified Google sign-in returning from Chrome to the app. A separate `2.2.4-preview.1` (versionCode `14`) preview containing the per-account database/sync isolation fix was installed over 2.2.3 on the emulator and verified with disposable test accounts A/B only. It has not been published, and `public/update.json` was not changed.
+The v2.2.3 release was verified end-to-end on the Android emulator, including the updater path from 2.2.3-preview.1 (versionCode 12) to 2.2.3 (versionCode 13), with the saved draft and entry preserved. The v2.2.1 physical-device check also verified Google sign-in returning from Chrome to the app. Release `2.2.4` (versionCode `16`) was verified on the emulator installed over `2.2.4-preview.2` (versionCode `15`) with disposable test accounts only: per-account databases stayed isolated across sign-in/sign-out/delete, legacy `rm_local.db` stayed untouched, and sticker sync merged as an append-only union (including immediate `collector` awarding on notebook creation). The live `public/update.json` points at the `v2.2.4` GitHub release asset `RememberMe.apk`.
 
 ---
 
@@ -369,6 +369,7 @@ Current behavior:
 - Newer remote entries replace older local entries; newer local entries are pushed.
 - Within an account scope, rows missing remotely are pushed; rows deleted remotely are removed locally only if they were previously synced under that same account and not edited since. The device-only scope never syncs.
 - Profile name, word goal, and stickers are merged within the signed-in account. Website theme/reminder preferences are not fully mirrored.
+- Stickers are an append-only union per account: full sync re-evaluates stickers from the merged local history, profile pushes fetch the latest remote profile and merge stickers before writing, realtime profile rows merge stickers, and notebook creation/entry edits/imports evaluate stickers immediately.
 - Sign-out clears the Supabase session and switches to the separate device-only journal; it does not delete or upload the previous account's local database.
 
 **Legacy code warning:** `src/core/sync/engine.ts` and `src/core/sync/api.ts` are an older outbox/cursor sync design. They are not imported by the current app. Do not assume the “INV” comments in that engine describe the active sync behavior. The active behavior is in `cloudSyncContext.tsx` and `cloudSync.ts`. If you ever migrate back to the engine, test exhaustively first.
@@ -768,8 +769,9 @@ Use a preview suffix and monotonically increasing integer codes:
 |---|---|---|
 | Preview used for 2.2.3 | `2.2.3-preview.1` | `12` |
 | Current live | `2.2.3` | `13` |
-| Next preview (example) | `2.2.4-preview.1` | `14` |
-| Next approved final (example) | `2.2.4` | `15` |
+| Preview for 2.2.4 isolation fix | `2.2.4-preview.1` | `14` |
+| Preview for 2.2.4 sticker-sync fix | `2.2.4-preview.2` | `15` |
+| Current live | `2.2.4` | `16` |
 
 The final must be higher than the highest preview the tester installed, otherwise the in-app updater cannot offer it and Android may refuse a downgrade.
 
