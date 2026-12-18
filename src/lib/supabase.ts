@@ -11,6 +11,8 @@ export const supabase = (supabaseUrl && supabaseAnon)
 
 export const isSupabaseConfigured = !!supabase
 
+const FETCH_PAGE_SIZE = 500
+
 // ─── Auth ─────────────────────────────────────────────────────────────────────
 export async function signInWithGoogle() {
   if (!supabase) return { error: 'Supabase not configured' }
@@ -52,16 +54,37 @@ export async function getCurrentUser() {
 // ─── Entries CRUD ─────────────────────────────────────────────────────────────
 export async function fetchEntries(userId: string): Promise<JournalEntry[]> {
   if (!supabase) return []
-  const { data, error } = await supabase
-    .from('journal_entries')
-    .select('*')
-    .eq('user_id', userId)
-    .order('created_at', { ascending: false })
-  if (error) {
-    console.error('fetchEntries:', error)
-    throw error
+  const rows: Record<string, unknown>[] = []
+  const seen = new Set<string>()
+  // Page through every row with a stable ordering (created_at, then id).
+  // If any page fails we throw and abort the sync, so deletion logic can
+  // never infer a remote delete from an incomplete fetch.
+  for (let from = 0; ; from += FETCH_PAGE_SIZE) {
+    const { data, error } = await supabase
+      .from('journal_entries')
+      .select('*')
+      .eq('user_id', userId)
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: false })
+      .range(from, from + FETCH_PAGE_SIZE - 1)
+    if (error) {
+      console.error('fetchEntries:', error)
+      throw error
+    }
+    const page = (data ?? []) as Record<string, unknown>[]
+    let fresh = 0
+    for (const row of page) {
+      if (typeof row.id === 'string') {
+        if (seen.has(row.id)) continue
+        seen.add(row.id)
+      }
+      rows.push(row)
+      fresh++
+    }
+    if (page.length < FETCH_PAGE_SIZE) break
+    if (fresh === 0) throw new Error('fetchEntries: pagination made no progress.')
   }
-  return (data ?? []).map(dbRowToEntry)
+  return rows.map(dbRowToEntry)
 }
 
 export async function upsertEntry(entry: JournalEntry): Promise<void> {
@@ -223,16 +246,34 @@ function dbRowToProfile(row: Record<string, unknown>): UserProfile {
 // ─── Collections CRUD ─────────────────────────────────────────────────────────
 export async function fetchCollections(userId: string): Promise<Collection[]> {
   if (!supabase) return []
-  const { data, error } = await supabase
-    .from('collections')
-    .select('*')
-    .eq('user_id', userId)
-    .order('created_at', { ascending: true })
-  if (error) {
-    console.error('fetchCollections:', error)
-    throw error
+  const rows: Record<string, unknown>[] = []
+  const seen = new Set<string>()
+  for (let from = 0; ; from += FETCH_PAGE_SIZE) {
+    const { data, error } = await supabase
+      .from('collections')
+      .select('*')
+      .eq('user_id', userId)
+      .order('created_at', { ascending: true })
+      .order('id', { ascending: true })
+      .range(from, from + FETCH_PAGE_SIZE - 1)
+    if (error) {
+      console.error('fetchCollections:', error)
+      throw error
+    }
+    const page = (data ?? []) as Record<string, unknown>[]
+    let fresh = 0
+    for (const row of page) {
+      if (typeof row.id === 'string') {
+        if (seen.has(row.id)) continue
+        seen.add(row.id)
+      }
+      rows.push(row)
+      fresh++
+    }
+    if (page.length < FETCH_PAGE_SIZE) break
+    if (fresh === 0) throw new Error('fetchCollections: pagination made no progress.')
   }
-  return (data ?? []).map(row => ({
+  return rows.map(row => ({
     id:        row.id as string,
     name:      row.name as string,
     emoji:     row.emoji as string,
