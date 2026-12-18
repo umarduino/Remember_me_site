@@ -1,13 +1,13 @@
 {
-  "version": "2.2.4",
-  "versionCode": 16,
+  "version": "2.2.5",
+  "versionCode": 18,
   "notes": [
-    "Fixed account isolation: switching accounts can no longer mix or delete another account's journal, notebooks, stickers or sync state.",
-    "Fixed sticker sync so stickers earned anywhere merge safely and are never overwritten, and are awarded immediately for notebooks, edits and imports.",
+    "Sync now reliably loads large journals with more than 1,000 entries or notebooks, in full and in order.",
+    "Includes the per-account isolation and sticker-sync fixes from 2.2.4.",
     "Existing entries, notebooks, login, themes, reminders and time capsules are preserved when updating."
   ],
   "apkUrl": "https://github.com/umarduino/Remember_me_site/releases/latest/download/RememberMe.apk",
-  "sha256": "ba1de92f32b2337712beaf8e645a25dfbe9efb5e43c74393cabf867831218a41",
-  "sizeBytes": 92497835,
-  "publishedAt": "2026-12-18T17:46:39Z"
+  "sha256": "eb41dd917cd0b9bd4fb21ab4053118c2aa008ccd63fddd359c8f158ca6f3fac3",
+  "sizeBytes": 92498827,
+  "publishedAt": "2026-12-18T19:00:51Z"
 }
