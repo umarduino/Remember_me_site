@@ -1,343 +1,762 @@
-import { useCallback, useEffect, useRef } from 'react'
-import { useStore } from '@/store/useStore'
+import { useCallback, useEffect } from 'react'
+import { useStore, switchToScope, claimGuestIntoAccount, applyThemeToDocument } from '@/store/useStore'
 import {
   supabase, isSupabaseConfigured,
   fetchEntries, upsertEntry, deleteEntryRemote,
-  fetchProfile, fetchCollections, upsertCollection, dbRowToEntry,
+  fetchProfile, upsertProfile, fetchCollections, upsertCollection, deleteCollectionRemote,
+  savePreferences, saveEarnedStickers, dbRowToEntry,
 } from '@/lib/supabase'
-import type { JournalEntry } from '@/types'
-import type { RealtimeChannel } from '@supabase/supabase-js'
+import { GUEST_SCOPE, pruneTombstones, type PreferencesPatch } from '@/lib/scopeStorage'
+import { setSyncTrigger, requestSyncNow } from '@/lib/syncEvents'
+import { THEMES } from '@/lib/constants'
+import type { Collection, JournalEntry, StickerKey, ThemeKey, UserProfile } from '@/types'
+import type { RealtimeChannel, Session } from '@supabase/supabase-js'
 
-// Entries whose upload failed while offline (keyed by entry ID)
-const pendingUpserts = new Set<string>()
-// Entry IDs whose remote delete failed while offline
-const pendingDeletes = new Set<string>()
-// `id-updatedAt` keys known to be safely synced this session
-const syncedThisSession = new Set<string>()
+type SbUser = { id: string; email?: string; created_at?: string; user_metadata?: Record<string, unknown> }
 
-async function pushPendingEntries(userId: string) {
-  const { entries } = useStore.getState()
-  for (const id of [...pendingUpserts]) {
-    const entry = entries.find(e => e.id === id)
-    if (!entry) { pendingUpserts.delete(id); continue }
-    try {
-      await upsertEntry({ ...entry, userId })
-      pendingUpserts.delete(id)
-      syncedThisSession.add(`${entry.id}-${entry.updatedAt}`)
-    } catch { /* still offline */ }
+// `id-updatedAt` keys known to be safely synced in this account session.
+const syncedKeysRef = { current: new Set<string>() }
+
+function keyOf(entry: { id: string; updatedAt: string }): string {
+  return `${entry.id}-${entry.updatedAt}`
+}
+
+function errorMessage(err: unknown): string {
+  if (err && typeof err === 'object' && 'message' in err) {
+    const message = (err as { message?: unknown }).message
+    if (typeof message === 'string' && message) return message
   }
-  for (const id of [...pendingDeletes]) {
-    try {
-      await deleteEntryRemote(id)
-      pendingDeletes.delete(id)
-    } catch { /* still offline */ }
-  }
+  return err instanceof Error ? err.message : String(err)
 }
 
-// Track deleted IDs with timestamps, auto-clean after 90 days
-const DELETED_KEY = 'rm-deleted-ids'
-function getDeletedIds(): Set<string> {
-  try {
-    const raw = JSON.parse(localStorage.getItem(DELETED_KEY) ?? '{}') as Record<string, number> | string[]
-    if (Array.isArray(raw)) {
-      // Migrate legacy array format to timestamped object
-      const stamped: Record<string, number> = {}
-      const now = Date.now()
-      raw.forEach(id => { stamped[id] = now })
-      localStorage.setItem(DELETED_KEY, JSON.stringify(stamped))
-      return new Set(raw)
-    }
-    const now = Date.now()
-    const ninetyDays = 90 * 24 * 60 * 60 * 1000
-    const cleaned: Record<string, number> = {}
-    for (const [id, ts] of Object.entries(raw)) {
-      if (now - ts < ninetyDays) cleaned[id] = ts
-    }
-    localStorage.setItem(DELETED_KEY, JSON.stringify(cleaned))
-    return new Set(Object.keys(cleaned))
-  } catch { return new Set() }
-}
-function addDeletedId(id: string) {
-  try {
-    const raw = JSON.parse(localStorage.getItem(DELETED_KEY) ?? '{}') as Record<string, number>
-    raw[id] = Date.now()
-    localStorage.setItem(DELETED_KEY, JSON.stringify(raw))
-  } catch {}
+function readString(value: unknown): string | undefined {
+  return typeof value === 'string' && value ? value : undefined
 }
 
-async function syncUser(sbUser: { id: string; email?: string; created_at: string; user_metadata?: Record<string, string> }) {
-  const { setUser } = useStore.getState()
-  console.log('[syncUser] fetching profile...')
-  const profile = await fetchProfile(sbUser.id)
-  const userId = sbUser.id
+function resolveTheme(candidate: string | undefined | null, fallback: ThemeKey): ThemeKey {
+  return candidate && THEMES.some(t => t.key === candidate) ? (candidate as ThemeKey) : fallback
+}
 
-  setUser({
-    id: userId,
-    email: sbUser.email ?? '',
-    displayName: profile?.displayName ?? sbUser.user_metadata?.full_name ?? sbUser.email?.split('@')[0] ?? 'User',
-    avatarUrl: profile?.avatarUrl ?? sbUser.user_metadata?.avatar_url ?? null,
-    streakCount: 0, longestStreak: 0, totalEntries: 0,
-    earnedStickers: profile?.earnedStickers ?? [],
-    wordCountGoal: profile?.wordCountGoal ?? 0,
-    theme: profile?.theme ?? 'vanilla',
+function canSyncNow(): boolean {
+  return typeof navigator === 'undefined' || navigator.onLine !== false
+}
+
+function profileFromSession(sbUser: SbUser, cached: UserProfile | null): UserProfile {
+  const meta = sbUser.user_metadata ?? {}
+  const metaName = readString(meta.full_name) ?? readString(meta.name)
+  const metaAvatar = readString(meta.avatar_url) ?? readString(meta.picture)
+  const email = sbUser.email ?? cached?.email ?? ''
+  return {
+    id: sbUser.id,
+    email,
+    displayName: cached?.displayName || metaName || email.split('@')[0] || 'User',
+    avatarUrl: cached?.avatarUrl ?? metaAvatar ?? null,
+    streakCount: 0,
+    longestStreak: 0,
+    totalEntries: 0,
+    earnedStickers: cached?.earnedStickers ?? [],
+    wordCountGoal: cached?.wordCountGoal ?? 0,
+    theme: cached?.theme ?? 'vanilla',
     fontSize: 'md',
-    createdAt: sbUser.created_at,
-    preferences: { lofiMode: 'off', showAiNudges: true, darkMode: false, fontSize: 'md' },
-  })
-
-  console.log('[syncUser] fetching entries...')
-  const remote = await fetchEntries(userId)
-  const allLocal = useStore.getState().entries
-  const deletedIds = getDeletedIds()
-  const remoteIds = new Set(remote.map(e => e.id))
-  console.log(`[syncUser] found ${remote.length} remote entries, ${allLocal.length} local`)
-
-  // Push ALL local entries not on remote — do this directly here, not in the effect
-  const notOnRemote = allLocal.filter(e => !remoteIds.has(e.id) && !deletedIds.has(e.id))
-  console.log(`[syncUser] pushing ${notOnRemote.length} local-only entries...`)
-  for (const e of notOnRemote) {
-    try {
-      await upsertEntry({ ...e, userId })
-      syncedThisSession.add(`${e.id}-${e.updatedAt}`)
-    } catch {
-      pendingUpserts.add(e.id)
-    }
+    darkMode: cached?.darkMode ?? false,
+    reminderTime: cached?.reminderTime ?? null,
+    createdAt: cached?.createdAt ?? sbUser.created_at ?? new Date().toISOString(),
+    preferences: cached?.preferences ?? { lofiMode: 'off', showAiNudges: true, darkMode: false, fontSize: 'md' },
   }
-  console.log('[syncUser] local-only pushes complete')
+}
 
-  // Mark all remote entries as already synced so the effect doesn't re-push them
-  remote.forEach(e => syncedThisSession.add(`${e.id}-${e.updatedAt}`))
+function sortEntries(entries: JournalEntry[]): JournalEntry[] {
+  return [...entries].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+}
 
-  // Safe merge: local first, remote wins on conflict (newer updatedAt)
-  console.log('[syncUser] merging state...')
-  useStore.setState(s => {
-    const mergedMap = new Map<string, JournalEntry>()
-    s.entries.filter(e => !deletedIds.has(e.id)).forEach(e => mergedMap.set(e.id, e))
-    remote.filter(e => !deletedIds.has(e.id)).forEach(e => {
-      const local = mergedMap.get(e.id)
-      if (!local || e.updatedAt >= local.updatedAt) mergedMap.set(e.id, e)
-    })
-    return {
-      entries: [...mergedMap.values()].sort(
-        (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
-      )
-    }
-  })
-  console.log('[syncUser] state merged')
-
-  // Restore earnedStickers
-  if (profile?.earnedStickers?.length) {
-    useStore.setState(s => ({
-      earnedStickers: [...new Set([...s.earnedStickers, ...profile.earnedStickers])]
-    }))
-  }
-
-  // Restore preferences
-  if (profile) {
-    const updates: Record<string, unknown> = {}
-    if (profile.wordCountGoal !== undefined) updates.wordCountGoal = profile.wordCountGoal
-    if ((profile as { darkMode?: boolean }).darkMode !== undefined) {
-      updates.darkMode = (profile as { darkMode?: boolean }).darkMode
-      document.documentElement.classList.toggle('dark', !!(profile as { darkMode?: boolean }).darkMode)
-    }
-    if ((profile as { theme?: string }).theme) {
-      updates.theme = (profile as { theme?: string }).theme
-      import('@/store/useStore').then(({ useStore: s }) => {
-        s.getState().setTheme((profile as { theme?: string }).theme as import('@/types').ThemeKey)
-      })
-    }
-    const localName = useStore.getState().displayName
-    if (profile.displayName && !localName) updates.displayName = profile.displayName
-    if (Object.keys(updates).length) useStore.setState(updates as Parameters<typeof useStore.setState>[0])
-  }
-
-  // Restore collections
-  console.log('[syncUser] fetching collections...')
-  const remoteCollections = await fetchCollections(userId)
-  console.log(`[syncUser] found ${remoteCollections.length} remote collections`)
-  if (remoteCollections.length > 0) {
-    const remoteColIds = new Set(remoteCollections.map(c => c.id))
-    const localOnly = useStore.getState().collections.filter(c => !remoteColIds.has(c.id))
-    for (const c of localOnly) {
-      try { await upsertCollection(userId, c) } catch {}
-    }
-    useStore.setState(s => {
-      return { collections: [...remoteCollections, ...s.collections.filter(c => !remoteColIds.has(c.id))] }
-    })
-  } else {
-    const localCols = useStore.getState().collections
-    for (const col of localCols) {
-      try { await upsertCollection(userId, col) } catch {}
-    }
-  }
-  useStore.setState({ isSyncReady: true })
-  console.log('[syncUser] FINISHED')
+function foreignEntry(entry: JournalEntry, userId: string): boolean {
+  return !!entry.userId && entry.userId !== 'local' && entry.userId !== userId
 }
 
 export function useSupabaseSync() {
-  const { setUser, setEntries } = useStore()
   const entries = useStore(s => s.entries)
   const user = useStore(s => s.user)
-  const handledRef = useRef(false)
-  const realtimeRef = useRef<RealtimeChannel | null>(null)
+  const isSyncReady = useStore(s => s.isSyncReady)
+  const isAuthenticated = useStore(s => s.isAuthenticated)
+  const activeScope = useStore(s => s.activeScope)
 
   useEffect(() => {
     const sb = supabase
-    if (!isSupabaseConfigured || !sb) return
+    if (!isSupabaseConfigured || !sb) {
+      useStore.setState({ authResolved: true, syncStatus: 'idle' })
+      return
+    }
 
-    useStore.setState({ isSyncReady: false })
+    let disposed = false
+    let generation = 0
+    let currentUserId: string | null = null
+    let activeSbUser: SbUser | null = null
+    let hasResolved = false
+    let channel: RealtimeChannel | null = null
+    let runningGen: number | null = null
+    let syncQueued = false
+    let retryTimer: ReturnType<typeof setTimeout> | null = null
+    const remoteDeletedIds = new Set<string>()
 
-    const startSessionSync = async (sbUser: { id: string; email?: string; created_at: string; user_metadata?: Record<string, string> }) => {
-      if (handledRef.current) {
-        console.log('[sync] startSessionSync skipped (already handled)')
-        return
+    const alive = (gen: number, userId: string) =>
+      !disposed && gen === generation && currentUserId === userId
+
+    const clearRetry = () => {
+      if (retryTimer !== null) {
+        clearTimeout(retryTimer)
+        retryTimer = null
       }
-      handledRef.current = true
-      const userId = sbUser.id
-      console.log('[sync] startSessionSync running for', userId)
+    }
 
-      // Buffer realtime events during initial sync
-      type BEvent = { eventType: string; newRow: Record<string, unknown>; oldRow: Record<string, unknown> }
-      const buffer: BEvent[] = []
-      let syncDone = false
-
-      const applyEvent = (eventType: string, newRow: Record<string, unknown>, oldRow: Record<string, unknown>) => {
-        if (eventType === 'INSERT' || eventType === 'UPDATE') {
-          const entry = dbRowToEntry(newRow)
-          syncedThisSession.add(`${entry.id}-${entry.updatedAt}`)
-          useStore.setState(s => {
-            const exists = s.entries.find(e => e.id === entry.id)
-            if (exists && exists.updatedAt >= entry.updatedAt) return s
-            const updated = exists
-              ? s.entries.map(e => e.id === entry.id ? entry : e)
-              : [entry, ...s.entries]
-            return { entries: updated.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()) }
-          })
-        }
-        if (eventType === 'DELETE') {
-          const deletedId = oldRow.id as string
-          if (deletedId) {
-            addDeletedId(deletedId)
-            useStore.setState(s => ({ entries: s.entries.filter(e => e.id !== deletedId) }))
-          }
-        }
-      }
-
-      // Start realtime BEFORE fetch
-      const channel = sb
-        .channel(`entries:${userId}`)
+    const startRealtime = (gen: number, userId: string) => {
+      const channelName = `entries:${userId}:${gen}:${Date.now()}`
+      const ch = sb
+        .channel(channelName)
         .on('postgres_changes',
           { event: '*', schema: 'public', table: 'journal_entries', filter: `user_id=eq.${userId}` },
           (payload) => {
+            if (disposed || gen !== generation || currentUserId !== userId) return
+            const store = useStore.getState()
+            if (store.activeScope !== userId || !store.isAuthenticated || store.user?.id !== userId) return
             const { eventType, new: newRow, old: oldRow } = payload
-            if (!syncDone) {
-              buffer.push({ eventType, newRow: newRow as Record<string, unknown>, oldRow: oldRow as Record<string, unknown> })
-            } else {
-              applyEvent(eventType, newRow as Record<string, unknown>, oldRow as Record<string, unknown>)
+            if (eventType === 'INSERT' || eventType === 'UPDATE') {
+              const entry = dbRowToEntry(newRow as Record<string, unknown>)
+              if (entry.userId !== userId) return
+              if (remoteDeletedIds.has(entry.id)) return
+              syncedKeysRef.current.add(keyOf(entry))
+              useStore.setState(s => {
+                if (s.activeScope !== userId) return s
+                if (s.tombstones[entry.id]) return s
+                const existing = s.entries.find(e => e.id === entry.id)
+                if (existing && existing.updatedAt >= entry.updatedAt) return s
+                const updated = existing
+                  ? s.entries.map(e => e.id === entry.id ? entry : e)
+                  : [entry, ...s.entries]
+                return { entries: sortEntries(updated) }
+              })
+            } else if (eventType === 'DELETE') {
+              const id = (oldRow as Record<string, unknown>)?.id
+              if (typeof id !== 'string') return
+              remoteDeletedIds.add(id)
+              useStore.setState(s => {
+                if (s.activeScope !== userId) return s
+                return { entries: s.entries.filter(e => e.id !== id) }
+              })
             }
           }
         )
-        .subscribe()
-
-      realtimeRef.current = channel
-
-      // Initial sync
-      try {
-        await syncUser(sbUser)
-        console.log('[sync] syncUser completed, isSyncReady =', useStore.getState().isSyncReady)
-      } catch (err) {
-        console.error('[sync] syncUser FAILED:', err)
-        useStore.setState({ isSyncReady: true })
-      }
-      syncDone = true
-
-      // Apply buffered events
-      buffer.forEach(e => applyEvent(e.eventType, e.newRow, e.oldRow))
+      channel = ch
+      ch.subscribe((status) => {
+        if (disposed || gen !== generation) return
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          console.warn('[sync] realtime channel status:', status)
+        }
+      })
     }
 
-    const { data: { subscription } } = sb.auth.onAuthStateChange(async (event, session) => {
-      console.log('[sync] onAuthStateChange:', event, !!session?.user)
-      if (event === 'SIGNED_OUT') {
-        setUser(null)
-        setEntries([])
-        useStore.setState({ isSyncReady: false })
-        handledRef.current = false
-        syncedThisSession.clear()
-        pendingUpserts.clear()
-        pendingDeletes.clear()
-        if (realtimeRef.current) { sb.removeChannel(realtimeRef.current); realtimeRef.current = null }
+    const stopActiveSync = () => {
+      generation += 1
+      clearRetry()
+      syncQueued = false
+      if (channel) {
+        const old = channel
+        channel = null
+        try { void sb.removeChannel(old) } catch {}
+      }
+      syncedKeysRef.current = new Set()
+      remoteDeletedIds.clear()
+      currentUserId = null
+      activeSbUser = null
+    }
+
+    const scheduleRetry = (gen: number, delay: number) => {
+      clearRetry()
+      retryTimer = setTimeout(() => {
+        retryTimer = null
+        if (disposed || gen !== generation || !currentUserId || !activeSbUser) return
+        if (!canSyncNow()) {
+          if (useStore.getState().activeScope === currentUserId) {
+            useStore.setState({ syncStatus: 'offline', syncError: null })
+          }
+          scheduleRetry(gen, 15000)
+          return
+        }
+        void runFullSync(gen, 'retry')
+      }, delay)
+    }
+
+    const reconcileEntryTombstone = async (
+      id: string,
+      userId: string,
+      gen: number,
+      remoteById: Map<string, JournalEntry>,
+      noteError: (err: unknown, context: string) => void,
+    ) => {
+      if (!alive(gen, userId)) return false
+      try {
+        await deleteEntryRemote(id, userId)
+        if (!alive(gen, userId)) return false
+        remoteById.delete(id)
+        return true
+      } catch (err) {
+        noteError(err, 'deleteEntryRemote')
+        return false
+      }
+    }
+
+    const syncUser = async (gen: number, userId: string, sbUser: SbUser): Promise<{ hadErrors: boolean; error?: string }> => {
+      let hadErrors = false
+      let firstError: string | undefined
+      const noteError = (err: unknown, context: string) => {
+        hadErrors = true
+        if (!firstError) firstError = errorMessage(err)
+        console.warn(`[sync] ${context} failed:`, err)
+      }
+
+      let state = useStore.getState()
+      if (!alive(gen, userId) || state.activeScope !== userId) return { hadErrors }
+
+      // 1. Flush queued profile preferences first.
+      const pendingPrefs = { ...state.pendingPreferences }
+      if (Object.keys(pendingPrefs).length > 0) {
+        try {
+          await savePreferences(userId, pendingPrefs)
+          if (!alive(gen, userId)) return { hadErrors }
+          const current = useStore.getState()
+          const remaining = { ...current.pendingPreferences }
+          for (const key of Object.keys(pendingPrefs) as (keyof PreferencesPatch)[]) {
+            if (remaining[key] === pendingPrefs[key]) delete remaining[key]
+          }
+          useStore.setState({ pendingPreferences: remaining })
+        } catch (err) {
+          noteError(err, 'savePreferences')
+        }
+      }
+      if (!alive(gen, userId)) return { hadErrors }
+
+      // 2. Fetch this account's profile, entries, and notebooks.
+      const [profileResult, entriesResult, collectionsResult] = await Promise.allSettled([
+        fetchProfile(userId),
+        fetchEntries(userId),
+        fetchCollections(userId),
+      ])
+      if (!alive(gen, userId)) return { hadErrors }
+      if (entriesResult.status === 'rejected') throw entriesResult.reason
+
+      let profile = profileResult.status === 'fulfilled' ? profileResult.value : null
+      if (profileResult.status === 'rejected') noteError(profileResult.reason, 'fetchProfile')
+      if (collectionsResult.status === 'rejected') noteError(collectionsResult.reason, 'fetchCollections')
+
+      // If the profile trigger didn't create a row, create one safely.
+      if (profileResult.status === 'fulfilled' && !profile) {
+        try {
+          const meta = sbUser.user_metadata ?? {}
+          const metaName = readString(meta.full_name) ?? readString(meta.name)
+          const metaAvatar = readString(meta.avatar_url) ?? readString(meta.picture)
+          const local = useStore.getState()
+          await upsertProfile({
+            id: userId,
+            email: sbUser.email ?? '',
+            displayName: metaName ?? sbUser.email?.split('@')[0] ?? 'User',
+            avatarUrl: metaAvatar ?? null,
+            earnedStickers: local.earnedStickers,
+          })
+          if (!alive(gen, userId)) return { hadErrors }
+          profile = await fetchProfile(userId)
+          if (!alive(gen, userId)) return { hadErrors }
+        } catch (err) {
+          noteError(err, 'createProfile')
+        }
+      }
+
+      // 3. Process entry deletions made offline or on another device first.
+      state = useStore.getState()
+      if (!alive(gen, userId) || state.activeScope !== userId) return { hadErrors }
+      const tombstones: Record<string, number> = pruneTombstones(state.tombstones)
+      const remoteById = new Map<string, JournalEntry>()
+      for (const entry of entriesResult.value) {
+        if (entry.userId !== userId) continue
+        if (remoteDeletedIds.has(entry.id)) continue
+        remoteById.set(entry.id, entry)
+      }
+      const attemptedTombstones = new Set<string>()
+      const reconciledTombstones: Record<string, number> = {}
+      for (const id of Object.keys(tombstones)) {
+        const ts = tombstones[id]
+        attemptedTombstones.add(id)
+        const ok = await reconcileEntryTombstone(id, userId, gen, remoteById, noteError)
+        if (!alive(gen, userId)) return { hadErrors }
+        if (ok) {
+          reconciledTombstones[id] = ts
+          delete tombstones[id]
+        }
+      }
+
+      // 4. Push local-only and locally-newer entries (strictly owned by this account).
+      const localSnapshot = useStore.getState().entries
+      for (const entry of localSnapshot) {
+        if (!alive(gen, userId)) return { hadErrors }
+        if (tombstones[entry.id] || foreignEntry(entry, userId)) continue
+        const owned: JournalEntry = entry.userId === userId ? entry : { ...entry, userId }
+        const remote = remoteById.get(entry.id)
+        if (!remote || owned.updatedAt > remote.updatedAt) {
+          try {
+            await upsertEntry(owned)
+            if (!alive(gen, userId)) return { hadErrors }
+            syncedKeysRef.current.add(keyOf(owned))
+          } catch (err) {
+            noteError(err, 'upsertEntry')
+          }
+        }
+      }
+
+      // Pick up any tombstones added while the pushes above were running.
+      state = useStore.getState()
+      if (!alive(gen, userId) || state.activeScope !== userId) return { hadErrors }
+      for (const [id, ts] of Object.entries(state.tombstones)) {
+        if (!tombstones[id]) tombstones[id] = ts
+        if (!attemptedTombstones.has(id)) {
+          attemptedTombstones.add(id)
+          const ok = await reconcileEntryTombstone(id, userId, gen, remoteById, noteError)
+          if (!alive(gen, userId)) return { hadErrors }
+          if (ok) {
+            reconciledTombstones[id] = tombstones[id] ?? ts
+            delete tombstones[id]
+          }
+        }
+      }
+
+      // 5. Merge entries using the latest local state so edits made during
+      //    network awaits are preserved and never overwritten by stale data.
+      const liveAfterPush = useStore.getState()
+      if (!alive(gen, userId) || liveAfterPush.activeScope !== userId) return { hadErrors }
+      const liveTombstones = pruneTombstones({ ...tombstones, ...liveAfterPush.tombstones })
+      // Tombstones we just confirmed deleted still sit in the store snapshot
+      // above; drop them unless a newer tombstone for the same id appeared.
+      for (const [id, ts] of Object.entries(reconciledTombstones)) {
+        if (liveTombstones[id] === ts) delete liveTombstones[id]
+      }
+      const mergedMap = new Map<string, JournalEntry>()
+      for (const entry of liveAfterPush.entries) {
+        if (liveTombstones[entry.id] || foreignEntry(entry, userId)) continue
+        mergedMap.set(entry.id, entry.userId === userId ? entry : { ...entry, userId })
+      }
+      for (const [id, remote] of remoteById.entries()) {
+        if (liveTombstones[id] || remoteDeletedIds.has(id) || remote.userId !== userId) continue
+        const local = mergedMap.get(id)
+        if (!local || remote.updatedAt >= local.updatedAt) {
+          mergedMap.set(id, remote)
+          syncedKeysRef.current.add(keyOf(remote))
+        }
+      }
+      useStore.setState({ entries: sortEntries([...mergedMap.values()]), tombstones: liveTombstones })
+
+      // 6. Reconcile notebooks. Remote collection tombstones first, then queue
+      //    uploads; pending entries stay local/pending until the server confirms.
+      if (collectionsResult.status === 'fulfilled') {
+        state = useStore.getState()
+        if (!alive(gen, userId) || state.activeScope !== userId) return { hadErrors }
+        const initialColTombstones = pruneTombstones(state.collectionTombstones)
+        const pendingAtStart = { ...state.pendingCollections }
+        const deletedTombstones: Record<string, number> = {}
+        const remoteCols = new Map<string, Collection>()
+        for (const col of collectionsResult.value) remoteCols.set(col.id, col)
+
+        for (const [id, ts] of Object.entries(initialColTombstones)) {
+          try {
+            await deleteCollectionRemote(id, userId)
+            if (!alive(gen, userId)) return { hadErrors }
+            deletedTombstones[id] = ts
+            remoteCols.delete(id)
+          } catch (err) {
+            noteError(err, 'deleteCollectionRemote')
+          }
+        }
+
+        const uploadedCols = new Set<string>()
+        for (const [id, col] of Object.entries(pendingAtStart)) {
+          if (initialColTombstones[id]) continue
+          try {
+            await upsertCollection(userId, col)
+            if (!alive(gen, userId)) return { hadErrors }
+            uploadedCols.add(id)
+            remoteCols.set(id, col)
+          } catch (err) {
+            noteError(err, 'upsertCollection')
+          }
+        }
+        if (!alive(gen, userId)) return { hadErrors }
+
+        const latest = useStore.getState()
+        if (latest.activeScope !== userId) return { hadErrors }
+        const nextTombstones = pruneTombstones({ ...initialColTombstones, ...latest.collectionTombstones })
+        for (const [id, ts] of Object.entries(deletedTombstones)) {
+          if (nextTombstones[id] === ts) delete nextTombstones[id]
+        }
+        const nextPending = { ...latest.pendingCollections }
+        for (const id of uploadedCols) delete nextPending[id]
+        for (const id of Object.keys(nextPending)) {
+          if (nextTombstones[id]) delete nextPending[id]
+        }
+        const mergedCols = new Map<string, Collection>()
+        for (const col of remoteCols.values()) {
+          if (!nextTombstones[col.id]) mergedCols.set(col.id, col)
+        }
+        for (const [id, col] of Object.entries(nextPending)) {
+          if (!nextTombstones[id] && !mergedCols.has(id)) mergedCols.set(id, col)
+        }
+        useStore.setState({
+          collections: [...mergedCols.values()].sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()),
+          collectionTombstones: nextTombstones,
+          pendingCollections: nextPending,
+        })
+      }
+
+      // 7. Merge profile, preferences, and stickers without overwriting pending
+      //    local edits made before or during this sync.
+      state = useStore.getState()
+      if (!alive(gen, userId) || state.activeScope !== userId) return { hadErrors }
+      if (profile) {
+        const unionStickers = [...new Set<StickerKey>([
+          ...(state.earnedStickers ?? []),
+          ...(profile.earnedStickers ?? []),
+        ])]
+        const profileStickers = new Set<StickerKey>(profile.earnedStickers ?? [])
+        if (unionStickers.some(s => !profileStickers.has(s))) {
+          try {
+            await saveEarnedStickers(userId, unionStickers)
+            if (!alive(gen, userId)) return { hadErrors }
+          } catch (err) {
+            noteError(err, 'saveEarnedStickers')
+          }
+        }
+        const latest = useStore.getState()
+        if (!alive(gen, userId) || latest.activeScope !== userId) return { hadErrors }
+        const pendingNow = latest.pendingPreferences
+        const baseUser = profileFromSession(sbUser, latest.user)
+        const finalStickers = [...new Set<StickerKey>([...(latest.earnedStickers ?? []), ...unionStickers])]
+        const nextTheme = pendingNow.theme ?? resolveTheme(profile.theme, latest.theme)
+        const nextDark = pendingNow.darkMode ?? profile.darkMode ?? latest.darkMode
+        const nextGoal = pendingNow.wordCountGoal ?? profile.wordCountGoal ?? latest.wordCountGoal
+        const nextDisplayName = pendingNow.displayName ?? (profile.displayName || latest.displayName || baseUser.displayName)
+        const nextReminder = pendingNow.reminderTime !== undefined
+          ? pendingNow.reminderTime
+          : (profile.reminderTime ?? baseUser.reminderTime ?? null)
+        const nextUser: UserProfile = {
+          ...baseUser,
+          ...profile,
+          displayName: nextDisplayName,
+          wordCountGoal: nextGoal,
+          theme: nextTheme,
+          darkMode: nextDark,
+          reminderTime: nextReminder,
+          earnedStickers: finalStickers,
+          preferences: { ...baseUser.preferences, ...(profile.preferences ?? {}), darkMode: nextDark },
+        }
+        applyThemeToDocument(nextTheme, nextDark)
+        useStore.setState({
+          user: nextUser,
+          isAuthenticated: true,
+          earnedStickers: finalStickers,
+          wordCountGoal: nextGoal,
+          displayName: nextDisplayName,
+          theme: nextTheme,
+          darkMode: nextDark,
+        })
+      } else {
+        const latest = useStore.getState()
+        if (!alive(gen, userId) || latest.activeScope !== userId) return { hadErrors }
+        const pendingNow = latest.pendingPreferences
+        const baseUser = profileFromSession(sbUser, latest.user)
+        const nextTheme = pendingNow.theme ?? latest.theme
+        const nextDark = pendingNow.darkMode ?? latest.darkMode
+        const nextUser: UserProfile = {
+          ...baseUser,
+          displayName: pendingNow.displayName ?? (latest.displayName || baseUser.displayName),
+          wordCountGoal: pendingNow.wordCountGoal ?? latest.wordCountGoal,
+          theme: nextTheme,
+          darkMode: nextDark,
+          reminderTime: pendingNow.reminderTime !== undefined
+            ? pendingNow.reminderTime
+            : (latest.user?.reminderTime ?? null),
+          earnedStickers: latest.earnedStickers,
+        }
+        if (!alive(gen, userId)) return { hadErrors }
+        applyThemeToDocument(nextTheme, nextDark)
+        useStore.setState({
+          user: nextUser,
+          isAuthenticated: true,
+          theme: nextTheme,
+          darkMode: nextDark,
+        })
+      }
+
+      return { hadErrors, error: firstError }
+    }
+
+    async function runFullSync(gen: number, reason: string) {
+      if (disposed || gen !== generation) return
+      if (!currentUserId || !activeSbUser) return
+      const userId = currentUserId
+      const sbUser = activeSbUser
+      if (runningGen === gen) {
+        syncQueued = true
+        return
+      }
+      runningGen = gen
+      clearRetry()
+      if (useStore.getState().activeScope === userId) {
+        useStore.setState({ syncStatus: 'syncing', syncError: null })
+      }
+      try {
+        const result = await syncUser(gen, userId, sbUser)
+        if (!alive(gen, userId)) return
+        if (result.hadErrors) {
+          const offline = !canSyncNow()
+          useStore.setState({
+            isSyncReady: true,
+            syncStatus: offline ? 'offline' : 'error',
+            syncError: result.error ?? 'Some changes are saved on this device and will sync shortly.',
+          })
+          console.warn(`[sync] ${reason}: completed with pending changes for`, userId)
+          scheduleRetry(gen, 15000)
+        } else {
+          useStore.setState({ isSyncReady: true, syncStatus: 'synced', syncError: null })
+          console.log(`[sync] ${reason}: synced`, userId)
+        }
+      } catch (err) {
+        if (!alive(gen, userId)) return
+        const message = errorMessage(err)
+        const offline = !canSyncNow()
+        console.error(`[sync] ${reason}: failed`, err)
+        useStore.setState({
+          isSyncReady: false,
+          syncStatus: offline ? 'offline' : 'error',
+          syncError: message,
+        })
+        scheduleRetry(gen, offline ? 15000 : 5000)
+      } finally {
+        if (runningGen === gen) runningGen = null
+        if (syncQueued && !disposed) {
+          syncQueued = false
+          if (currentUserId && activeSbUser) {
+            setTimeout(() => { void runFullSync(generation, 'queued') }, 50)
+          }
+        }
+      }
+    }
+
+    setSyncTrigger(() => {
+      if (disposed || !currentUserId || !activeSbUser) return
+      if (!canSyncNow()) {
+        if (useStore.getState().activeScope === currentUserId) {
+          useStore.setState({ syncStatus: 'offline', syncError: null })
+        }
+        return
+      }
+      void runFullSync(generation, 'requested')
+    })
+
+    const applySession = (session: Session | null) => {
+      if (disposed) return
+      const sbUser = (session?.user ?? null) as unknown as SbUser | null
+      const nextUserId = sbUser?.id ?? null
+      if (hasResolved && nextUserId === currentUserId) {
+        if (sbUser && currentUserId) activeSbUser = sbUser
+        return
+      }
+      const previousUserId = currentUserId
+      hasResolved = true
+
+      if (!nextUserId || !sbUser) {
+        if (previousUserId !== null) {
+          stopActiveSync()
+          switchToScope(GUEST_SCOPE)
+        }
+        currentUserId = null
+        activeSbUser = null
+        useStore.setState({
+          authResolved: true,
+          isAuthenticated: false,
+          user: null,
+          isSyncReady: false,
+          syncStatus: 'idle',
+          syncError: null,
+        })
         return
       }
 
-      if ((event === 'INITIAL_SESSION' || event === 'SIGNED_IN') && session?.user) {
-        await startSessionSync(session.user as Parameters<typeof syncUser>[0])
+      stopActiveSync()
+      if (previousUserId === null) {
+        // Claim guest-authored content only when coming from the signed-out
+        // scope, and clear the guest journal so no later account inherits it.
+        claimGuestIntoAccount(nextUserId)
       }
+      const snapshot = switchToScope(nextUserId)
+      const sessionProfile = profileFromSession(sbUser, snapshot.user)
+      currentUserId = nextUserId
+      activeSbUser = sbUser
+      useStore.setState({
+        authResolved: true,
+        isAuthenticated: true,
+        user: sessionProfile,
+        isSyncReady: false,
+        syncStatus: 'syncing',
+        syncError: null,
+      })
+      const gen = generation
+      startRealtime(gen, nextUserId)
+      void runFullSync(gen, 'auth')
+    }
+
+    const handleAuthEvent = (event: string, session: Session | null) => {
+      if (disposed) return
+      const userId = session?.user?.id ?? null
+      if (hasResolved && userId === currentUserId) {
+        if (session?.user && currentUserId) activeSbUser = session.user as unknown as SbUser
+        return
+      }
+      void event
+      applySession(session)
+    }
+
+    // Never await or call Supabase data APIs inside onAuthStateChange: supabase-js
+    // holds its auth lock while notifying subscribers, which deadlocks queries
+    // during session restore / OAuth return. Defer to a fresh task instead.
+    const deferAuth = (event: string, session: Session | null) => {
+      setTimeout(() => {
+        if (!disposed) handleAuthEvent(event, session)
+      }, 0)
+    }
+
+    const handleOnline = () => {
+      if (disposed || !currentUserId || !activeSbUser) return
+      void runFullSync(generation, 'online')
+    }
+    const handleVisibility = () => {
+      if (document.visibilityState !== 'visible') return
+      if (disposed || !currentUserId || !activeSbUser) return
+      if (!canSyncNow()) {
+        if (useStore.getState().activeScope === currentUserId) useStore.setState({ syncStatus: 'offline' })
+        return
+      }
+      void runFullSync(generation, 'foreground')
+    }
+
+    window.addEventListener('online', handleOnline)
+    document.addEventListener('visibilitychange', handleVisibility)
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return
+      if (disposed || !currentUserId || !activeSbUser) return
+      if (!canSyncNow()) return
+      void runFullSync(generation, 'interval')
+    }, 60000)
+
+    const { data: { subscription } } = sb.auth.onAuthStateChange((event, session) => {
+      deferAuth(event, session)
     })
 
-    sb.auth.getSession().then(({ data }) => {
-      if (data.session?.user) startSessionSync(data.session.user as Parameters<typeof syncUser>[0])
-    })
+    sb.auth.getSession()
+      .then(({ data }) => deferAuth('GET_SESSION', data.session))
+      .catch(() => deferAuth('GET_SESSION', null))
 
     return () => {
+      disposed = true
+      generation += 1
       subscription.unsubscribe()
-      if (realtimeRef.current) sb.removeChannel(realtimeRef.current)
-    }
-  }, [setUser, setEntries])
-
-  const isSyncReady = useStore(s => s.isSyncReady)
-
-  // Push NEW entries written this session (not already synced by syncUser)
-  useEffect(() => {
-    if (!isSupabaseConfigured || !supabase) return
-    if (!isSyncReady) {
-      console.log('[sync] reactive effect: skipped (isSyncReady=false)')
-      return
-    }
-    if (!user) {
-      console.log('[sync] reactive effect: skipped (no user)')
-      return
-    }
-    console.log('[sync] reactive effect: checking', entries.length, 'entries')
-    entries.forEach(entry => {
-      const key = `${entry.id}-${entry.updatedAt}`
-      if (!syncedThisSession.has(key)) {
-        syncedThisSession.add(key)
-        upsertEntry({ ...entry, userId: user.id }).catch(() => {
-          pendingUpserts.add(entry.id)
-          syncedThisSession.delete(key) // allow retry
-        })
+      setSyncTrigger(null)
+      window.removeEventListener('online', handleOnline)
+      document.removeEventListener('visibilitychange', handleVisibility)
+      window.clearInterval(intervalId)
+      if (retryTimer !== null) clearTimeout(retryTimer)
+      retryTimer = null
+      if (channel) {
+        const old = channel
+        channel = null
+        try { void sb.removeChannel(old) } catch {}
       }
-    })
-  }, [entries, user, isSyncReady])
-
-  // Push pending when back online
-  useEffect(() => {
-    if (!isSupabaseConfigured) return
-    const handleOnline = async () => {
-      const { user: currentUser } = useStore.getState()
-      if (!currentUser) return
-      if (pendingUpserts.size === 0 && pendingDeletes.size === 0) return
-      await pushPendingEntries(currentUser.id)
+      syncedKeysRef.current = new Set()
     }
-    window.addEventListener('online', handleOnline)
-    return () => window.removeEventListener('online', handleOnline)
   }, [])
 
-  return { isSupabaseConfigured }
+  // Push newly created/edited entries for the active account.
+  useEffect(() => {
+    if (!isSupabaseConfigured || !supabase) return
+    if (!isAuthenticated || !user || !isSyncReady) return
+    if (activeScope !== user.id) return
+    const userId = user.id
+    const state = useStore.getState()
+    const tombstones = state.tombstones
+    const synced = syncedKeysRef.current
+    for (const entry of entries) {
+      if (tombstones[entry.id]) continue
+      if (foreignEntry(entry, userId)) continue
+      const key = keyOf(entry)
+      if (synced.has(key)) continue
+      synced.add(key)
+      const owned: JournalEntry = entry.userId === userId ? entry : { ...entry, userId }
+      upsertEntry(owned)
+        .then(() => {
+          const current = useStore.getState()
+          if (current.activeScope !== userId) return
+          if (current.tombstones[entry.id] || !current.entries.some(e => e.id === entry.id)) {
+            // Entry was deleted while its upload was in flight. Keep a
+            // tombstone and reconcile so the late upload cannot resurrect it.
+            useStore.setState(s => {
+              if (s.activeScope !== userId || s.tombstones[entry.id]) return s
+              return { tombstones: { ...s.tombstones, [entry.id]: Date.now() } }
+            })
+            requestSyncNow('push-compensate')
+            return
+          }
+          if (owned !== entry) {
+            useStore.setState(s => {
+              if (s.activeScope !== userId) return s
+              return {
+                entries: s.entries.map(e =>
+                  e.id === entry.id && e.updatedAt === entry.updatedAt ? { ...e, userId } : e
+                ),
+              }
+            })
+          }
+        })
+        .catch((err) => {
+          synced.delete(key)
+          console.warn('[sync] entry push failed:', err)
+          const current = useStore.getState()
+          if (current.activeScope === userId) {
+            useStore.setState({
+              syncStatus: canSyncNow() ? 'error' : 'offline',
+              syncError: errorMessage(err),
+            })
+            requestSyncNow('push-retry')
+          }
+        })
+    }
+  }, [entries, user, isAuthenticated, isSyncReady, activeScope])
 }
 
 export function useDeleteEntry() {
-  const { deleteEntry, user } = useStore()
   return useCallback(async (id: string) => {
-    addDeletedId(id)
-    deleteEntry(id)
-    pendingUpserts.delete(id)
-    if (user && isSupabaseConfigured) {
-      try {
-        await deleteEntryRemote(id)
-      } catch {
-        pendingDeletes.add(id)
-      }
+    const state = useStore.getState()
+    const userId = state.isAuthenticated && state.user && state.activeScope === state.user.id
+      ? state.user.id
+      : null
+    const now = Date.now()
+    useStore.setState(s => ({
+      entries: s.entries.filter(e => e.id !== id),
+      tombstones: { ...s.tombstones, [id]: now },
+      selectedEntryId: s.selectedEntryId === id ? null : s.selectedEntryId,
+      editingEntryId: s.editingEntryId === id ? null : s.editingEntryId,
+    }))
+    if (!userId || !isSupabaseConfigured || !supabase) return
+    try {
+      await deleteEntryRemote(id, userId)
+    } catch (err) {
+      console.warn('[sync] immediate delete failed (tombstone kept for retry):', err)
     }
-  }, [deleteEntry, user])
+    // The tombstone is cleared only by a successful full-sync reconciliation,
+    // after any earlier in-flight upload for this id has had time to settle.
+    requestSyncNow('delete')
+  }, [])
 }

@@ -1,31 +1,49 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useStore } from '@/store/useStore'
-import { isSupabaseConfigured, signInWithGoogle, signInWithEmail, signUpWithEmail, signOut } from '@/lib/supabase'
+import { isSupabaseConfigured, signInWithGoogle, signInWithEmail, signUpWithEmail, signOut, signOutLocal } from '@/lib/supabase'
+import { countWords } from '@/lib/utils'
+import { requestSyncNow } from '@/lib/syncEvents'
 import { THEMES, STICKERS } from '@/lib/constants'
-import type { JournalEntry, ThemeKey } from '@/types'
+import type { JournalEntry, MoodKey, ThemeKey } from '@/types'
 import { useNotifications } from '@/hooks/useNotifications'
 import { HelpGuide } from './HelpGuide'
 import { AppMark, BracesIcon, FileTextIcon, HeartIcon, MinusIcon, PagesIcon, PlusIcon, SprigMark, UploadIcon } from './Icons'
 
+function formatReminderValue(t: { hour: number; minute: number } | null): string {
+  return t ? `${String(t.hour).padStart(2, '0')}:${String(t.minute).padStart(2, '0')}` : ''
+}
+
 export function Settings() {
   const {
-    user, entries, collections, darkMode, toggleDarkMode, setEntries,
+    user, entries, collections, darkMode, toggleDarkMode,
     isAuthenticated, wordCountGoal, setWordCountGoal, theme, setTheme,
     deleteCollection, getDisplayStickers, displayName, setDisplayName,
+    syncStatus, syncError, isSyncReady, activeScope, setReminderPreference,
   } = useStore()
   const fileInputRef = useRef<HTMLInputElement>(null)
   const { permission, scheduleReminder, clearReminder, getReminderTime } = useNotifications()
-  const [reminderTime, setReminderTime] = useState(() => {
-    const t = getReminderTime()
-    if (t) return `${String(t.hour).padStart(2,'0')}:${String(t.minute).padStart(2,'0')}`
-    return ''
-  })
+  const [reminderTime, setReminderTime] = useState(() => formatReminderValue(getReminderTime()))
   const [authMode, setAuthMode] = useState<'idle' | 'signin' | 'signup'>('idle')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [authError, setAuthError] = useState('')
+  const [notice, setNotice] = useState('')
   const [authLoading, setAuthLoading] = useState(false)
+  const [signingOut, setSigningOut] = useState(false)
   const [goalInput, setGoalInput] = useState(String(wordCountGoal || ''))
+
+  // Reminder time belongs to the active account (guest uses the device value).
+  const accountReminder = isAuthenticated && user && activeScope === user.id
+    ? (user.reminderTime ?? '')
+    : undefined
+  useEffect(() => {
+    if (accountReminder !== undefined) {
+      setReminderTime(accountReminder)
+    } else {
+      setReminderTime(formatReminderValue(getReminderTime()))
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [accountReminder, activeScope])
 
   const setGoal = (value: number) => {
     const next = Math.max(0, Math.min(5000, Math.round(value)))
@@ -40,28 +58,79 @@ export function Settings() {
   const earned      = getDisplayStickers()
   const recap       = useStore(s => s.getWeeklyRecap())
 
-  const handleSignOut = () => {
-    // Clear everything locally first so UI responds immediately
-    localStorage.removeItem('remember-me-store')
-    // Clear all supabase auth keys
-    Object.keys(localStorage).forEach(k => {
-      if (k.startsWith('sb-')) localStorage.removeItem(k)
-    })
-    // Fire supabase signout in background then reload
-    signOut().catch(() => {}).finally(() => {
-      window.location.href = window.location.origin
-    })
-    // Reload anyway after 500ms in case signOut hangs
-    setTimeout(() => { window.location.href = window.location.origin }, 500)
+  const syncBadge = syncStatus === 'synced'
+    ? { label: 'Synced ✓', color: 'var(--sage-mid)' }
+    : syncStatus === 'error'
+      ? { label: 'Sync needs attention', color: 'var(--rose)' }
+      : syncStatus === 'offline'
+        ? { label: 'Offline — saved on this device', color: 'var(--muted)' }
+        : syncStatus === 'syncing'
+          ? { label: isSyncReady ? 'Syncing changes…' : 'Syncing your journal…', color: 'var(--muted)' }
+          : { label: 'Connecting…', color: 'var(--muted)' }
+
+  const handleSignOut = async () => {
+    if (signingOut) return
+    setSigningOut(true)
+    setAuthError('')
+    setNotice('')
+    try {
+      await signOut()
+    } catch {
+      try {
+        await signOutLocal()
+      } catch (err) {
+        setAuthError(err instanceof Error ? err.message : 'Could not sign out on this device. Try refreshing the page.')
+      }
+    } finally {
+      setSigningOut(false)
+    }
+  }
+
+  const handleGoogleSignIn = async () => {
+    setAuthError('')
+    setNotice('')
+    try {
+      const result = await signInWithGoogle() as unknown as { error?: { message?: string } | string | null }
+      const err = result?.error
+      if (err) setAuthError(typeof err === 'string' ? err : (err.message ?? 'Google sign-in failed'))
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Google sign-in failed')
+    }
   }
 
   const handleEmailAuth = async () => {
-    if (!email || !password) { setAuthError('Please enter email and password'); return }
-    setAuthLoading(true); setAuthError('')
-    const fn = authMode === 'signup' ? signUpWithEmail : signInWithEmail
-    const { error } = await fn(email, password) as { error: { message: string } | null }
-    if (error) setAuthError(error.message)
-    setAuthLoading(false)
+    if (!email.trim() || !password) { setAuthError('Please enter email and password'); return }
+    setAuthLoading(true); setAuthError(''); setNotice('')
+    const isSignup = authMode === 'signup'
+    const address = email.trim()
+    try {
+      const result = await (isSignup ? signUpWithEmail(address, password) : signInWithEmail(address, password)) as unknown as {
+        data?: { session?: unknown } | null
+        error?: { message?: string } | null
+      }
+      const error = result?.error
+      if (error) {
+        const message = error.message || 'Authentication failed'
+        setAuthError(/email not confirmed/i.test(message)
+          ? 'Please confirm your email first — check your inbox for the confirmation link, then sign in.'
+          : message)
+        return
+      }
+      if (isSignup && !result?.data?.session) {
+        setNotice(`One more step: we sent a confirmation link to ${address}. Open it to activate your account, then come back and sign in.`)
+        setAuthMode('signin')
+        setPassword('')
+        return
+      }
+      if (result?.data?.session) {
+        setAuthMode('idle')
+        setPassword('')
+      }
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Something went wrong. Please try again.')
+    } finally {
+      setAuthLoading(false)
+    }
   }
 
   const handleExportJSON = () => {
@@ -160,17 +229,65 @@ export function Settings() {
     const reader = new FileReader()
     reader.onload = ev => {
       try {
-        const parsed = JSON.parse(ev.target?.result as string)
-        const imported: JournalEntry[] = parsed.entries ?? parsed
-        if (!Array.isArray(imported)) throw new Error()
-        const valid = imported.filter(e => e && typeof e.id === 'string' && typeof e.content === 'string' && typeof e.createdAt === 'string')
-        if (valid.length === 0 && imported.length > 0) {
+        const parsed = JSON.parse(ev.target?.result as string) as unknown
+        const raw: unknown = Array.isArray(parsed)
+          ? parsed
+          : (parsed && typeof parsed === 'object' ? (parsed as { entries?: unknown }).entries : null)
+        if (!Array.isArray(raw)) throw new Error()
+        const valid = raw.filter((e): e is Record<string, unknown> =>
+          !!e && typeof e === 'object' &&
+          typeof (e as Record<string, unknown>).id === 'string' &&
+          typeof (e as Record<string, unknown>).content === 'string' &&
+          typeof (e as Record<string, unknown>).createdAt === 'string'
+        )
+        if (valid.length === 0 && raw.length > 0) {
           alert('File format not recognized.')
           return
         }
-        const existingIds = new Set(entries.map(e => e.id))
-        const newEntries = valid.filter(e => !existingIds.has(e.id))
-        setEntries([...newEntries, ...entries].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()))
+        const current = useStore.getState()
+        const signedIn = current.isAuthenticated && !!current.user && current.activeScope === current.user.id
+        // Imported entries belong to whoever is importing them right now, so a
+        // backup from another account can never be pushed under its old owner.
+        const ownerId = signedIn ? current.user!.id : 'local'
+        const existingIds = new Set(current.entries.map(e => e.id))
+        const newEntries: JournalEntry[] = []
+        for (const e of valid) {
+          const id = e.id as string
+          if (existingIds.has(id)) continue
+          existingIds.add(id)
+          const content = e.content as string
+          const createdAt = e.createdAt as string
+          newEntries.push({
+            id,
+            userId: ownerId,
+            subject: typeof e.subject === 'string' ? e.subject : '',
+            content,
+            mood: (typeof e.mood === 'string' ? e.mood : null) as MoodKey | null,
+            tags: Array.isArray(e.tags) ? e.tags.filter((t): t is string => typeof t === 'string') : [],
+            aiNudge: typeof e.aiNudge === 'string' ? e.aiNudge : null,
+            timeCapsuleDate: typeof e.timeCapsuleDate === 'string' ? e.timeCapsuleDate : null,
+            timeCapsuleDelivered: e.timeCapsuleDelivered === true,
+            isFavorite: e.isFavorite === true,
+            collectionId: typeof e.collectionId === 'string' ? e.collectionId : null,
+            wordCount: typeof e.wordCount === 'number' && Number.isFinite(e.wordCount) ? e.wordCount : countWords(content),
+            createdAt,
+            updatedAt: typeof e.updatedAt === 'string' ? e.updatedAt : createdAt,
+          })
+        }
+        if (newEntries.length === 0) {
+          alert(`No new entries to import (${valid.length} already in this journal).`)
+          return
+        }
+        const importedIds = new Set(newEntries.map(e => e.id))
+        useStore.setState(s => {
+          const tombstones = { ...s.tombstones }
+          for (const id of importedIds) delete tombstones[id]
+          return {
+            entries: [...newEntries, ...s.entries].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()),
+            tombstones,
+          }
+        })
+        if (signedIn) requestSyncNow('import')
         alert(`Imported ${newEntries.length} new entries!`)
       } catch { alert('Couldn\'t read that file.') }
     }
@@ -183,16 +300,37 @@ export function Settings() {
       {/* Profile / Auth */}
       <div className="card">
         {isAuthenticated && user ? (
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <div style={{ width: 42, height: 42, borderRadius: '50%', background: 'var(--sage-light)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 18, overflow: 'hidden', flexShrink: 0 }}>
-              {user.avatarUrl ? <img src={user.avatarUrl} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : <AppMark size={42} />}
+          <>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+              <div style={{ width: 42, height: 42, borderRadius: '50%', background: 'var(--sage-light)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 18, overflow: 'hidden', flexShrink: 0 }}>
+                {user.avatarUrl ? <img src={user.avatarUrl} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover' }} /> : <AppMark size={42} />}
+              </div>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <p style={{ fontSize: 14, fontWeight: 700, color: 'var(--text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{user.displayName}</p>
+                <p style={{ fontSize: 11, color: 'var(--muted)', fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{user.email}</p>
+                <p style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 10, color: syncBadge.color, fontWeight: 700, marginTop: 2 }}>
+                  <span aria-hidden="true" style={{ width: 6, height: 6, borderRadius: '50%', background: syncBadge.color, display: 'inline-block', flexShrink: 0 }} />
+                  {syncBadge.label}
+                </p>
+              </div>
+              <button className="btn-secondary" style={{ fontSize: 11, padding: '5px 10px', color: 'var(--rose)', flexShrink: 0 }} onClick={handleSignOut} disabled={signingOut}>{signingOut ? 'Signing out…' : 'Sign out'}</button>
             </div>
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <p style={{ fontSize: 14, fontWeight: 700, color: 'var(--text)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{user.displayName}</p>
-              <p style={{ fontSize: 11, color: 'var(--muted)', fontWeight: 600 }}>{user.email} · synced ✓</p>
-            </div>
-            <button className="btn-secondary" style={{ fontSize: 11, padding: '5px 10px', color: 'var(--rose)', flexShrink: 0 }} onClick={handleSignOut}>Sign out</button>
-          </div>
+            {(syncStatus === 'error' || syncStatus === 'offline') && (
+              <div style={{ marginTop: 10, padding: '9px 11px', borderRadius: 10, background: syncStatus === 'offline' ? 'var(--sage-light)' : 'var(--rose-light)', display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <p style={{ fontSize: 11, fontWeight: 700, color: syncStatus === 'offline' ? 'var(--sage-mid)' : 'var(--rose)', lineHeight: 1.45 }}>
+                  {syncStatus === 'offline'
+                    ? 'You’re offline. Changes are saved on this device and will sync when you reconnect.'
+                    : 'Some changes are saved on this device and haven’t synced yet.'}
+                </p>
+                {syncError && (
+                  <p style={{ fontSize: 10, fontWeight: 600, color: 'var(--muted)', wordBreak: 'break-word', lineHeight: 1.45 }}>{syncError}</p>
+                )}
+                {syncStatus === 'error' && (
+                  <button type="button" className="btn-secondary" style={{ alignSelf: 'flex-start', fontSize: 11, padding: '5px 10px' }} onClick={() => requestSyncNow('manual')}>Try sync now</button>
+                )}
+              </div>
+            )}
+          </>
         ) : (
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginBottom: 12 }}>
@@ -217,29 +355,41 @@ export function Settings() {
 
             {isSupabaseConfigured ? (
               authMode === 'idle' ? (
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <button className="btn-primary" style={{ fontSize: 12, padding: '9px', flex: 2 }} onClick={signInWithGoogle}>Sign in with Google</button>
-                  <button className="btn-secondary" style={{ fontSize: 11, flex: 1 }} onClick={() => setAuthMode('signin')}>Email</button>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  <div style={{ display: 'flex', gap: 8 }}>
+                    <button className="btn-primary" style={{ fontSize: 12, padding: '9px', flex: 2 }} onClick={handleGoogleSignIn}>Sign in with Google</button>
+                    <button className="btn-secondary" style={{ fontSize: 11, flex: 1 }} onClick={() => { setAuthMode('signin'); setAuthError(''); setNotice('') }}>Email</button>
+                  </div>
+                  {authError && <p role="alert" style={{ fontSize: 11, color: 'var(--rose)', fontWeight: 600, lineHeight: 1.5 }}>{authError}</p>}
+                  {notice && <p role="status" style={{ fontSize: 11, color: 'var(--sage-mid)', fontWeight: 700, lineHeight: 1.5, background: 'var(--sage-light)', padding: '8px 10px', borderRadius: 8 }}>{notice}</p>}
                 </div>
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                   <input type="email" placeholder="Email" value={email} onChange={e => setEmail(e.target.value)}
+                    autoComplete="email"
                     style={{ padding: '9px 12px', border: '1.5px solid var(--border)', borderRadius: 11, fontFamily: 'var(--font-ui)', fontSize: 13, fontWeight: 600, color: 'var(--text)', background: 'var(--white)', outline: 'none' }}
                     onFocus={e => e.target.style.borderColor = 'var(--sage)'} onBlur={e => e.target.style.borderColor = 'var(--border)'} />
                   <input type="password" placeholder="Password" value={password} onChange={e => setPassword(e.target.value)}
+                    autoComplete={authMode === 'signup' ? 'new-password' : 'current-password'}
                     style={{ padding: '9px 12px', border: '1.5px solid var(--border)', borderRadius: 11, fontFamily: 'var(--font-ui)', fontSize: 13, fontWeight: 600, color: 'var(--text)', background: 'var(--white)', outline: 'none' }}
                     onFocus={e => e.target.style.borderColor = 'var(--sage)'} onBlur={e => e.target.style.borderColor = 'var(--border)'}
-                    onKeyDown={e => e.key === 'Enter' && handleEmailAuth()} />
-                  {authError && <p style={{ fontSize: 11, color: 'var(--rose)', fontWeight: 600 }}>{authError}</p>}
+                    onKeyDown={e => e.key === 'Enter' && !authLoading && handleEmailAuth()} />
+                  {authError && <p role="alert" style={{ fontSize: 11, color: 'var(--rose)', fontWeight: 600, lineHeight: 1.5 }}>{authError}</p>}
+                  {notice && <p role="status" style={{ fontSize: 11, color: 'var(--sage-mid)', fontWeight: 700, lineHeight: 1.5, background: 'var(--sage-light)', padding: '8px 10px', borderRadius: 8 }}>{notice}</p>}
                   <div style={{ display: 'flex', gap: 8 }}>
-                    <button className="btn-secondary" style={{ flex: 1, fontSize: 11 }} onClick={() => { setAuthMode('idle'); setAuthError('') }}>Cancel</button>
-                    <button className="btn-secondary" style={{ flex: 1, fontSize: 11 }} onClick={() => setAuthMode(authMode === 'signin' ? 'signup' : 'signin')}>
+                    <button className="btn-secondary" style={{ flex: 1, fontSize: 11 }} onClick={() => { setAuthMode('idle'); setAuthError(''); setNotice('') }}>Cancel</button>
+                    <button className="btn-secondary" style={{ flex: 1, fontSize: 11 }} onClick={() => { setAuthMode(authMode === 'signin' ? 'signup' : 'signin'); setAuthError(''); setNotice('') }}>
                       {authMode === 'signin' ? 'Sign up' : 'Sign in'}
                     </button>
                     <button className="btn-primary" style={{ flex: 2, fontSize: 12, padding: '9px' }} onClick={handleEmailAuth} disabled={authLoading}>
-                      {authLoading ? '...' : authMode === 'signup' ? 'Create' : 'Sign in'}
+                      {authLoading ? '...' : authMode === 'signup' ? 'Create account' : 'Sign in'}
                     </button>
                   </div>
+                  {authMode === 'signup' && (
+                    <p style={{ fontSize: 10, color: 'var(--muted)', fontWeight: 600, lineHeight: 1.5 }}>
+                      We’ll email you a confirmation link to activate your new account.
+                    </p>
+                  )}
                 </div>
               )
             ) : (
@@ -399,20 +549,22 @@ export function Settings() {
             <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
               <input type="time" value={reminderTime}
                 onChange={async e => {
-                  setReminderTime(e.target.value)
-                  if (e.target.value) {
-                    const [h, m] = e.target.value.split(':').map(Number)
+                  const value = e.target.value
+                  setReminderTime(value)
+                  setReminderPreference(value || null)
+                  if (value) {
+                    const [h, m] = value.split(':').map(Number)
                     scheduleReminder(h, m)
-                                  } else {
+                  } else {
                     clearReminder()
-                                  }
+                  }
                 }}
                 style={{ flex: 1, padding: '8px 12px', border: '1.5px solid var(--border)', borderRadius: 10, fontFamily: 'var(--font-ui)', fontSize: 13, fontWeight: 600, color: 'var(--text)', background: 'var(--white)', outline: 'none' }}
                 onFocus={e => e.target.style.borderColor = 'var(--sage)'}
                 onBlur={e => e.target.style.borderColor = 'var(--border)'}
               />
               {reminderTime && (
-                <button onClick={() => { setReminderTime(''); clearReminder() }}
+                <button onClick={() => { setReminderTime(''); setReminderPreference(null); clearReminder() }}
                   style={{ padding: '8px 12px', background: 'none', border: '1.5px solid var(--border)', borderRadius: 10, cursor: 'pointer', fontFamily: 'var(--font-ui)', fontSize: 12, fontWeight: 700, color: 'var(--muted)' }}>
                   Clear
                 </button>

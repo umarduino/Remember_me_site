@@ -49,6 +49,7 @@ export interface UserProfile {
   wordCountGoal: number
   theme: ThemeKey
   fontSize: 'sm' | 'md' | 'lg'
+  darkMode?: boolean
   reminderTime?: string | null
   createdAt: string
   preferences: UserPreferences

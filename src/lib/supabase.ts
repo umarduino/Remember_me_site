@@ -1,6 +1,6 @@
 /// <reference types="vite/client" />
 import { createClient } from '@supabase/supabase-js'
-import type { JournalEntry, UserProfile } from '@/types'
+import type { Collection, JournalEntry, StickerKey, ThemeKey, UserProfile } from '@/types'
 
 const supabaseUrl  = import.meta.env.VITE_SUPABASE_URL  as string
 const supabaseAnon = import.meta.env.VITE_SUPABASE_ANON_KEY as string
@@ -21,18 +21,26 @@ export async function signInWithGoogle() {
 }
 
 export async function signInWithEmail(email: string, password: string) {
-  if (!supabase) return { error: 'Supabase not configured' }
+  if (!supabase) return { data: { user: null, session: null }, error: { message: 'Supabase not configured' } }
   return supabase.auth.signInWithPassword({ email, password })
 }
 
 export async function signUpWithEmail(email: string, password: string) {
-  if (!supabase) return { error: 'Supabase not configured' }
+  if (!supabase) return { data: { user: null, session: null }, error: { message: 'Supabase not configured' } }
   return supabase.auth.signUp({ email, password })
 }
 
-export async function signOut() {
+export async function signOut(): Promise<void> {
   if (!supabase) return
-  return supabase.auth.signOut()
+  const { error } = await supabase.auth.signOut()
+  if (error) throw error
+}
+
+// Clears only this browser's session when the network sign-out cannot complete.
+export async function signOutLocal(): Promise<void> {
+  if (!supabase) return
+  const { error } = await supabase.auth.signOut({ scope: 'local' })
+  if (error) throw error
 }
 
 export async function getCurrentUser() {
@@ -49,26 +57,37 @@ export async function fetchEntries(userId: string): Promise<JournalEntry[]> {
     .select('*')
     .eq('user_id', userId)
     .order('created_at', { ascending: false })
-  if (error) { console.error('fetchEntries:', error); return [] }
+  if (error) {
+    console.error('fetchEntries:', error)
+    throw error
+  }
   return (data ?? []).map(dbRowToEntry)
 }
 
 export async function upsertEntry(entry: JournalEntry): Promise<void> {
   if (!supabase) return
+  if (!entry.userId || entry.userId === 'local') {
+    throw new Error('Cannot upload an entry without an account owner')
+  }
   const { error } = await supabase.from('journal_entries').upsert(entryToDbRow(entry), { onConflict: 'id' })
   if (error) {
     console.error('upsertEntry:', error)
-    throw error // ✅ now .catch() fires and key enters pendingSync
+    throw error
   }
 }
 
-export async function deleteEntryRemote(entryId: string): Promise<void> {
+export async function deleteEntryRemote(entryId: string, userId: string): Promise<void> {
   if (!supabase) return
+  if (!userId) throw new Error('Missing account owner for delete')
   const { error } = await supabase
     .from('journal_entries')
     .delete()
     .eq('id', entryId)
-  if (error) console.error('deleteEntry:', error)
+    .eq('user_id', userId)
+  if (error) {
+    console.error('deleteEntryRemote:', error)
+    throw error
+  }
 }
 
 // ─── Profile ──────────────────────────────────────────────────────────────────
@@ -78,34 +97,66 @@ export async function fetchProfile(userId: string): Promise<UserProfile | null> 
     .from('user_profiles')
     .select('*')
     .eq('id', userId)
-    .single()
-  if (error) return null
+    .maybeSingle()
+  if (error) {
+    console.error('fetchProfile:', error)
+    throw error
+  }
   return data ? dbRowToProfile(data) : null
 }
 
 export async function upsertProfile(profile: Partial<UserProfile> & { id: string }): Promise<void> {
   if (!supabase) return
+  const row: Record<string, unknown> = {
+    id: profile.id,
+    updated_at: new Date().toISOString(),
+  }
+  if (profile.email !== undefined) row.email = profile.email
+  if (profile.displayName !== undefined) row.display_name = profile.displayName
+  if (profile.avatarUrl !== undefined) row.avatar_url = profile.avatarUrl
+  if (profile.earnedStickers !== undefined) row.earned_stickers = profile.earnedStickers
+  if (profile.wordCountGoal !== undefined) row.word_count_goal = profile.wordCountGoal
+  if (profile.theme !== undefined) row.theme = profile.theme
+  if (profile.darkMode !== undefined) row.dark_mode = profile.darkMode
+  if (profile.reminderTime !== undefined) row.reminder_time = profile.reminderTime
+
+  const { error } = await supabase
+    .from('user_profiles')
+    .upsert(row, { onConflict: 'id' })
+  if (error) {
+    console.error('upsertProfile:', error)
+    throw error
+  }
+}
+
+export async function saveEarnedStickers(userId: string, earnedStickers: StickerKey[]): Promise<void> {
+  if (!supabase) return
   const { error } = await supabase
     .from('user_profiles')
     .upsert({
-      id: profile.id,
-      email: profile.email,
-      display_name: profile.displayName,
-      avatar_url: profile.avatarUrl,
-      earned_stickers: profile.earnedStickers ?? [],
-      reminder_time: (profile as {reminderTime?: string | null}).reminderTime ?? null,
+      id: userId,
+      earned_stickers: earnedStickers,
       updated_at: new Date().toISOString(),
     }, { onConflict: 'id' })
-  if (error) console.error('upsertProfile:', error)
+  if (error) {
+    console.error('saveEarnedStickers:', error)
+    throw error
+  }
 }
 
 export async function saveReminderTime(userId: string, reminderTime: string | null): Promise<void> {
   if (!supabase) return
   const { error } = await supabase
     .from('user_profiles')
-    .update({ reminder_time: reminderTime, updated_at: new Date().toISOString() })
-    .eq('id', userId)
-  if (error) console.error('saveReminderTime:', error)
+    .upsert({
+      id: userId,
+      reminder_time: reminderTime,
+      updated_at: new Date().toISOString(),
+    }, { onConflict: 'id' })
+  if (error) {
+    console.error('saveReminderTime:', error)
+    throw error
+  }
 }
 
 // ─── Row mappers ──────────────────────────────────────────────────────────────
@@ -115,16 +166,16 @@ export function dbRowToEntry(row: Record<string, unknown>): JournalEntry {
     userId:               row.user_id as string,
     subject:              (row.subject as string) ?? '',
     content:              row.content as string,
-    mood:                 row.mood as JournalEntry['mood'],
+    mood:                 (row.mood as JournalEntry['mood']) ?? null,
     tags:                 (row.tags as string[]) ?? [],
-    aiNudge:              row.ai_nudge as string | null,
-    timeCapsuleDate:      row.time_capsule_date as string | null,
+    aiNudge:              (row.ai_nudge as string | null) ?? null,
+    timeCapsuleDate:      (row.time_capsule_date as string | null) ?? null,
     timeCapsuleDelivered: (row.time_capsule_delivered as boolean) ?? false,
     isFavorite:           (row.is_favorite as boolean) ?? false,
-    collectionId:         row.collection_id as string | null,
+    collectionId:         (row.collection_id as string | null) ?? null,
     wordCount:            (row.word_count as number) ?? 0,
     createdAt:            row.created_at as string,
-    updatedAt:            row.updated_at as string,
+    updatedAt:            (row.updated_at as string) ?? (row.created_at as string),
   }
 }
 
@@ -148,33 +199,39 @@ function entryToDbRow(e: JournalEntry) {
 }
 
 function dbRowToProfile(row: Record<string, unknown>): UserProfile {
+  const theme = (row.theme as string) ?? 'vanilla'
+  const darkMode = (row.dark_mode as boolean) ?? false
   return {
     id:            row.id as string,
-    email:         row.email as string,
+    email:         (row.email as string) ?? '',
     displayName:   (row.display_name as string) ?? '',
-    avatarUrl:     row.avatar_url as string | null,
+    avatarUrl:     (row.avatar_url as string | null) ?? null,
     streakCount:   0,
     longestStreak: 0,
     totalEntries:  0,
-    earnedStickers:(row.earned_stickers as import("@/types").StickerKey[]) ?? [],
+    earnedStickers:(row.earned_stickers as StickerKey[]) ?? [],
     wordCountGoal: (row.word_count_goal as number) ?? 0,
-    theme: ((row.theme as string) ?? 'vanilla') as import("@/types").ThemeKey,
-    fontSize: 'md' as const,
-    createdAt:     row.created_at as string,
-    preferences: { lofiMode: 'off', showAiNudges: true, darkMode: false, fontSize: 'md' },
+    theme:         theme as ThemeKey,
+    fontSize:      'md' as const,
+    darkMode,
+    reminderTime:  (row.reminder_time as string | null) ?? null,
+    createdAt:     (row.created_at as string) ?? new Date().toISOString(),
+    preferences:   { lofiMode: 'off', showAiNudges: true, darkMode, fontSize: 'md' },
   }
 }
 
-
 // ─── Collections CRUD ─────────────────────────────────────────────────────────
-export async function fetchCollections(userId: string): Promise<import('@/types').Collection[]> {
+export async function fetchCollections(userId: string): Promise<Collection[]> {
   if (!supabase) return []
   const { data, error } = await supabase
     .from('collections')
     .select('*')
     .eq('user_id', userId)
     .order('created_at', { ascending: true })
-  if (error) { console.error('fetchCollections:', error); return [] }
+  if (error) {
+    console.error('fetchCollections:', error)
+    throw error
+  }
   return (data ?? []).map(row => ({
     id:        row.id as string,
     name:      row.name as string,
@@ -184,37 +241,54 @@ export async function fetchCollections(userId: string): Promise<import('@/types'
   }))
 }
 
-export async function upsertCollection(userId: string, col: import('@/types').Collection): Promise<void> {
+export async function upsertCollection(userId: string, col: Collection): Promise<void> {
   if (!supabase) return
   const { error } = await supabase.from('collections').upsert({
     id: col.id, user_id: userId, name: col.name, emoji: col.emoji,
     color: col.color, created_at: col.createdAt,
   }, { onConflict: 'id' })
-  if (error) console.error('upsertCollection:', error)
+  if (error) {
+    console.error('upsertCollection:', error)
+    throw error
+  }
 }
 
-export async function deleteCollectionRemote(collectionId: string): Promise<void> {
+export async function deleteCollectionRemote(collectionId: string, userId: string): Promise<void> {
   if (!supabase) return
-  const { error } = await supabase.from('collections').delete().eq('id', collectionId)
-  if (error) console.error('deleteCollectionRemote:', error)
+  if (!userId) throw new Error('Missing account owner for collection delete')
+  const { error } = await supabase
+    .from('collections')
+    .delete()
+    .eq('id', collectionId)
+    .eq('user_id', userId)
+  if (error) {
+    console.error('deleteCollectionRemote:', error)
+    throw error
+  }
 }
 
 export async function savePreferences(userId: string, prefs: {
-  wordCountGoal?: number; theme?: string; darkMode?: boolean; displayName?: string; reminderTime?: string | null
+  wordCountGoal?: number; theme?: ThemeKey | string; darkMode?: boolean; displayName?: string; reminderTime?: string | null
 }): Promise<void> {
   if (!supabase) return
-  const { error } = await supabase.from('user_profiles').update({
-    word_count_goal:  prefs.wordCountGoal,
-    theme:            prefs.theme,
-    dark_mode:        prefs.darkMode,
-    display_name:     prefs.displayName,
-    reminder_time:    prefs.reminderTime,
-    updated_at:       new Date().toISOString(),
-  }).eq('id', userId)
-  if (error) console.error('savePreferences:', error)
+  const row: Record<string, unknown> = {
+    id: userId,
+    updated_at: new Date().toISOString(),
+  }
+  if (prefs.wordCountGoal !== undefined) row.word_count_goal = prefs.wordCountGoal
+  if (prefs.theme !== undefined) row.theme = prefs.theme
+  if (prefs.darkMode !== undefined) row.dark_mode = prefs.darkMode
+  if (prefs.displayName !== undefined) row.display_name = prefs.displayName
+  if (prefs.reminderTime !== undefined) row.reminder_time = prefs.reminderTime
+
+  const { error } = await supabase.from('user_profiles').upsert(row, { onConflict: 'id' })
+  if (error) {
+    console.error('savePreferences:', error)
+    throw error
+  }
 }
 
-// ─── SQL schema (run this once in Supabase SQL editor) ────────────────────────
+// ─── SQL schema (historical reference; do not rerun blindly on live) ─────────
 export const SCHEMA_SQL = `
 -- Enable UUID extension
 create extension if not exists "uuid-ossp";
