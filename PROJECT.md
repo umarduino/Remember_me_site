@@ -1,7 +1,8 @@
 # Remember Me — Project Handover & Operations Guide
 
-**Last updated:** 2026-12-17  
+**Last updated:** 2026-12-18
 **Current public release:** `2.2.3` (versionCode `13`)  
+**Pending preview:** `2.2.4-preview.1` (versionCode `14`) — per-account isolation fix; not published.
 **Live website:** <https://remember-me-journal.vercel.app/>  
 **Shared backend:** Supabase project `adrfgcqwwmzcfyofcjfo`  
 **Android package:** `com.umo.rememberme`
@@ -69,7 +70,7 @@ After approval, rebuild/finalize the release, verify it, then follow the release
 | App certificate SHA-256 | `FA:C6:17:45:DC:09:03:78:6F:B9:ED:E6:2A:96:2B:39:9F:73:48:F0:BB:6F:89:9B:83:32:66:75:91:03:3B:9C` |
 | Android support | Android 7.0+ (`minSdk 24`), current build targetSdk 36 |
 
-The v2.2.3 release was verified end-to-end on the Android emulator, including the updater path from 2.2.3-preview.1 (versionCode 12) to 2.2.3 (versionCode 13), with the saved draft and entry preserved. The v2.2.1 physical-device check also verified Google sign-in returning from Chrome to the app. There is no pending preview at the time of writing.
+The v2.2.3 release was verified end-to-end on the Android emulator, including the updater path from 2.2.3-preview.1 (versionCode 12) to 2.2.3 (versionCode 13), with the saved draft and entry preserved. The v2.2.1 physical-device check also verified Google sign-in returning from Chrome to the app. A separate `2.2.4-preview.1` (versionCode `14`) preview containing the per-account database/sync isolation fix was installed over 2.2.3 on the emulator and verified with disposable test accounts A/B only. It has not been published, and `public/update.json` was not changed.
 
 ---
 
@@ -330,7 +331,7 @@ Verify the live deployment rather than trusting the CLI output. The website is s
 
 ### Local data model
 
-- Single SQLite database per install: `rm_local.db`, opened by `src/lib/db.ts` and created by `src/lib/session.tsx`.
+- One SQLite database per journal scope, opened by `src/lib/db.ts` and created by `src/lib/session.tsx`: signed out uses the legacy device-only `rm_local.db`; each signed-in Supabase account uses its own `rm_user_<supabase-user-id>.db`. Entries, notebooks, settings, stickers, drafts, revisions, outbox and sync maps therefore stay in separate files.
 - Core tables: `entries`, `collections`, `settings`, `stickers`, `drafts`, `revisions_local`, `outbox`, `sync_state`, `capsule_notifications`.
 - Entries store epoch-millisecond timestamps locally and a local `entry_date` (`YYYY-MM-DD`) plus `tz_offset_min`.
 - Drafts autosave to SQLite while typing.
@@ -339,22 +340,23 @@ Verify the live deployment rather than trusting the CLI output. The website is s
 - Stickers are append-only.
 - `allowBackup` is `false`, so Android cloud backup will not restore this database. Uninstalling loses local data unless a JSON export exists; an in-place APK update preserves it.
 
-### One-account warning
+### Per-account isolation
 
-The app uses a single `rm_local.db` regardless of which Supabase account is signed in. Signing out does **not** clear the local journal. If someone signs into a different Supabase account on the same install, the app can merge/push the existing local journal into that new account.
+`CloudAuthProvider` (`src/lib/account.tsx`) owns session restore, email/Google sign-in, sign-up and sign-out. `JournalProvider` waits for session restore, derives the scope key from the authenticated user id (`local` or `user_<uuid>`), and keys `JournalSession` by that scope. Changing account therefore remounts the whole journal tree: screens, drafts, timers, realtime channels and sync tasks from the previous scope are destroyed and their repository is closed.
 
-Note: comments in `src/core/schema.ts` describe per-user files named `rm_<userId>.db`, but the current `src/lib/session.tsx` hardcodes `openUserDb('local')`, so the actual file is `rm_local.db`. The code, not the old comment, is current.
+`CloudSyncProvider` is mounted inside that keyed journal session. It captures the mounted account and repository, and checks `isActiveFor(userId, repo)` at async boundaries so a finishing request for account A cannot write into account B. Auth mutations are serialized and epoch-guarded. Cloud fetches/upserts are tied to the signed-in owner, and deletes are scoped by both `id` and `user_id` (`src/lib/cloudSync.ts`).
 
-Treat one app install as belonging to one cloud account. For testing another account, use another device/emulator or export, uninstall, and reinstall cleanly. This is a known limitation to fix before adding multi-account support.
+Upgrade behaviour is deliberately non-migrating: an existing mixed `rm_local.db` is preserved untouched as the device-only journal and is **not** copied or uploaded into any account. A signed-in account starts from its own empty per-user database and pulls that account's Supabase rows. Signing out returns to the device-only journal; entries written there are not automatically added to an account later.
 
 ### App cloud sync — active implementation
 
 Files:
 
-- `src/lib/cloudSyncContext.tsx` — provider, OAuth, session lifecycle, sync orchestration, realtime
-- `src/lib/cloudSync.ts` — mapping between local types and website table rows
+- `src/lib/account.tsx` — Supabase session ownership, OAuth/email auth and serialized auth mutations
+- `src/lib/cloudSyncContext.tsx` — sync orchestration and realtime for one mounted account scope
+- `src/lib/cloudSync.ts` — mapping between local types and website table rows; owner-scoped fetches/upserts/deletes
 - `src/lib/supabase.ts` — Supabase client with SQLite-backed auth storage
-- `src/lib/session.tsx` — local repository and local settings
+- `src/lib/session.tsx` — per-scope local repository and local settings
 
 Current behavior:
 
@@ -365,9 +367,9 @@ Current behavior:
 - Realtime subscriptions to `journal_entries`, `collections`, and `user_profiles` trigger updates.
 - The app keeps sync maps (`cloud.entries`, `cloud.collections`) of last-synced timestamps.
 - Newer remote entries replace older local entries; newer local entries are pushed.
-- Local-only rows are pushed; rows deleted remotely are removed locally if they were previously synced and not edited since.
-- Profile name, word goal, and stickers are merged. Website theme/reminder preferences are not fully mirrored.
-- Sign-out clears the Supabase session but keeps the local journal.
+- Within an account scope, rows missing remotely are pushed; rows deleted remotely are removed locally only if they were previously synced under that same account and not edited since. The device-only scope never syncs.
+- Profile name, word goal, and stickers are merged within the signed-in account. Website theme/reminder preferences are not fully mirrored.
+- Sign-out clears the Supabase session and switches to the separate device-only journal; it does not delete or upload the previous account's local database.
 
 **Legacy code warning:** `src/core/sync/engine.ts` and `src/core/sync/api.ts` are an older outbox/cursor sync design. They are not imported by the current app. Do not assume the “INV” comments in that engine describe the active sync behavior. The active behavior is in `cloudSyncContext.tsx` and `cloudSync.ts`. If you ever migrate back to the engine, test exhaustively first.
 
@@ -849,7 +851,7 @@ Do not “helpfully” publish while waiting.
 2. **The app repo's `android/` folder is stale.** It is ignored by Git and currently corresponds to v2.0.0/versionCode 5. Build from `C:\rm\android`.
 3. **`C:\rm` is not tracked.** A change that exists only there is not saved in Git. Mirror source into it, build, then commit the source in the app repo.
 4. **`src/core/sync/engine.ts` is unused legacy code.** The active sync is `cloudSyncContext.tsx` + `cloudSync.ts`. Do not rely on the old outbox invariants or “fix” the inactive engine without a migration plan.
-5. **The app uses one `rm_local.db` for all accounts.** Signing into a different Supabase account on the same install can merge local entries into that account. Use a clean install/device for another account.
+5. **Per-account databases are a safety boundary.** Do not collapse the `local` / `user_<uuid>` scopes back into one shared DB or reuse sync maps across scopes. The legacy `rm_local.db` is device-only after the isolation fix; account data belongs only in that account's `rm_user_<uuid>.db` plus its Supabase rows.
 6. **The website and app have different sync implementations.** The website uses localStorage plus a simpler merge; the app uses timestamp maps and realtime. Test both directions after changing either.
 7. **Collections lack `updated_at` on the server.** Renames are not robustly synced. Creating/deleting works; do not add schema casually.
 8. **Website reminder email is incomplete.** `send-reminders` references a missing `send-email` function. Browser notifications only fire while the site is open. App local notifications are the reliable path.
@@ -885,9 +887,10 @@ Do not “helpfully” publish while waiting.
 | `src/app/entry/[id].tsx` | Entry detail/editor |
 | `src/app/auth/app.tsx` | App Link route for `/auth/app` |
 | `src/app/auth-callback.tsx` | Sign-in return screen |
-| `src/lib/session.tsx` | Local SQLite repository/settings context |
+| `src/lib/account.tsx` | Supabase session/auth ownership |
+| `src/lib/session.tsx` | Per-scope local SQLite repository/settings context |
 | `src/lib/db.ts` | `expo-sqlite` adapter |
-| `src/lib/cloudSyncContext.tsx` | Active Supabase auth + sync/realtime |
+| `src/lib/cloudSyncContext.tsx` | Active Supabase sync/realtime for one account scope |
 | `src/lib/cloudSync.ts` | Local ↔ cloud row mapping |
 | `src/lib/supabase.ts` | Supabase client/auth storage |
 | `src/lib/updateService.ts` | Manifest fetch/compare |
