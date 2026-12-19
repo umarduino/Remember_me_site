@@ -1,6 +1,6 @@
 # Remember Me — Project Handover & Operations Guide
 
-**Last updated:** 2026-12-18
+**Last updated:** 2026-12-19
 **Current public release:** `2.2.5` (versionCode `18`)
 **Pending preview:** none.
 **Live website:** <https://remember-me-journal.vercel.app/>  
@@ -11,9 +11,9 @@ This is the master handover for the Remember Me website and Android app. It is w
 
 There are three identical copies:
 
-- `C:\Users\umerq\Desktop\RememberMe-PROJECT.md` — Desktop copy for easy access
-- `C:\Users\umerq\Desktop\remember-me-app\PROJECT.md` — app repository
-- `C:\Users\umerq\Desktop\remember-me-glass\PROJECT.md` — website repository
+- `C:\Users\umerq\Desktop\RM Active\RememberMe-PROJECT.md` — Desktop copy for easy access
+- `C:\Users\umerq\Desktop\RM Active\remember-me-app\PROJECT.md` — app repository
+- `C:\Users\umerq\Desktop\RM Active\remember-me-glass\PROJECT.md` — website repository
 
 Update all three together. The app and website repositories are the source of truth for code; this document is the source of truth for process.
 
@@ -57,10 +57,10 @@ After approval, rebuild/finalize the release, verify it, then follow the release
 | Website | <https://remember-me-journal.vercel.app/> |
 | Website repository | `umarduino/Remember_me_site`, branch `main`, public |
 | App repository | `umarduino/Remember_me_app`, branch `main`, private |
-| Release that produced v2.2.3 | App `307fa5d` (includes Garden Year fix `7991f56`); website `053eb36` |
-| Live release | GitHub release `v2.2.3` in `umarduino/Remember_me_site` |
-| Live APK size | `92,488,231` bytes |
-| Live APK SHA-256 | `c7c3464f00cdb4a5bd334f180c87d1eda26ce39134438f5e13b7001100281ff3` |
+| Release that produced v2.2.5 | App `47098bc`; website `d2e4c3b` |
+| Live release | GitHub release `v2.2.5` in `umarduino/Remember_me_site` |
+| Live APK size | `92,498,827` bytes |
+| Live APK SHA-256 | `eb41dd917cd0b9bd4fb21ab4053118c2aa008ccd63fddd359c8f158ca6f3fac3` |
 | Update manifest | <https://remember-me-journal.vercel.app/update.json> |
 | Latest APK URL | <https://github.com/umarduino/Remember_me_site/releases/latest/download/RememberMe.apk> |
 | Letter APK link | <https://www.mediafire.com/file/vlm1818auhuk3v2/RememberMe-2.2.1.apk/file> |
@@ -73,6 +73,11 @@ After approval, rebuild/finalize the release, verify it, then follow the release
 The v2.2.3 release was verified end-to-end on the Android emulator, including the updater path from 2.2.3-preview.1 (versionCode 12) to 2.2.3 (versionCode 13), with the saved draft and entry preserved. The v2.2.1 physical-device check also verified Google sign-in returning from Chrome to the app. Release `2.2.4` (versionCode `16`) was verified on the emulator installed over `2.2.4-preview.2` (versionCode `15`) with disposable test accounts only: per-account databases stayed isolated across sign-in/sign-out/delete, legacy `rm_local.db` stayed untouched, and sticker sync merged as an append-only union (including immediate `collector` awarding on notebook creation).
 
 Release `2.2.5` (versionCode `18`) adds paged fetching for entries/notebooks in both clients: stable `created_at`+`id` ordering, 500-row pages, dedupe/no-progress guards, and abort-on-any-page-error so sync never infers deletions from an incomplete fetch. It was verified on the emulator with a disposable account seeded to 1,005 extra entries (all 1,015 pulled locally, oldest included; remote cleanup then propagated only in that account). The live `public/update.json` points at the `v2.2.5` GitHub release asset `RememberMe.apk`.
+
+### Data recovery status
+
+- **Restored (2026-12-19):** The PDF backup was imported into `umarrbinqaiser@gmail.com` (`c10110dd-e083-4a67-bc57-604de5889b0a`) and the user confirmed all entries are back, including the 33 that had been missing. Take a fresh JSON export after sync settles so the restored journal has a clean backup.
+- **Pending:** 23 older entries (14-25 March 2026) remain under `muhammadumar.uet.ee@gmail.com` (`dd0f9ceb-3fb6-4ea7-9593-d559a990ed14`). `C:\Users\umerq\Desktop\RM Active\recover-older-entries.sql` moves them to `umarrbinqaiser@gmail.com` by updating `user_id` only (no deletions); run it in the Supabase SQL Editor only if that move is still wanted.
 
 ---
 
@@ -124,19 +129,21 @@ Android app
 
 | Workspace | Purpose | Important notes |
 |---|---|---|
-| `C:\Users\umerq\Desktop\remember-me-app` | App source repository | Git repo; `main`; private GitHub repo. Contains stale generated `android/` directory that is gitignored and **not** the build source. |
-| `C:\Users\umerq\Desktop\remember-me-glass` | Website source repository | Git repo; `main`; public GitHub repo; Vercel project linked in `.vercel/project.json`. |
+| `C:\Users\umerq\Desktop\RM Active\remember-me-app` | App source repository | Git repo; `main`; private GitHub repo. Contains stale generated `android/` directory that is gitignored and **not** the build source. |
+| `C:\Users\umerq\Desktop\RM Active\remember-me-glass` | Website source repository | Git repo; `main`; public GitHub repo; Vercel project linked in `.vercel/project.json`. |
+| `C:\Users\umerq\Desktop\RM Active` | Active project folder | Holds `remember-me-app`, `remember-me-glass`, the handover copy, SQL files, backups, and the APK archive. |
+| `C:\Users\umerq\Desktop\RM Active\apks version control` | APK archive | All release and preview APKs from 2.0.0 through 2.2.5. |
 | `C:\rm` | Native Android build mirror | Full working copy used to produce release APKs. **Not a Git repository.** Contains `C:\rm\android`, the authoritative native config, and `C:\rm\android\app\debug.keystore`. |
-| `C:\Users\umerq\Desktop\remember-me-app\SETUP.md` | Old setup notes | Stale in places (old project name, old JDK path). This handover supersedes it. |
-| `C:\Users\umerq\Desktop\remember-me-app\AGENTS.md` | Expo agent rules | Read before changing app code. It warns that Expo SDK 58 APIs must be checked against versioned docs. |
-| `C:\Users\umerq\Desktop\remember-me-app\app.json` | Expo config | Package, version, App Link intent filter, permissions, plugins. |
+| `C:\Users\umerq\Desktop\RM Active\remember-me-app\SETUP.md` | Old setup notes | Stale in places (old project name, old JDK path). This handover supersedes it. |
+| `C:\Users\umerq\Desktop\RM Active\remember-me-app\AGENTS.md` | Expo agent rules | Read before changing app code. It warns that Expo SDK 58 APIs must be checked against versioned docs. |
+| `C:\Users\umerq\Desktop\RM Active\remember-me-app\app.json` | Expo config | Package, version, App Link intent filter, permissions, plugins. |
 | `C:\rm\android\app\build.gradle` | Native APK config | Authoritative `versionCode`/`versionName` and signing config for the APK. |
 
 ### Why `C:\rm` exists
 
 The repository's own `android/` folder is stale (it contains v2.0.0 / versionCode 5) and is ignored by Git. The working native project used for current builds is `C:\rm\android`. Do not build from the repository's `android/` folder and assume it is current.
 
-The app repository is still the source of truth for JavaScript/TypeScript, assets, and `app.json`. Before every build, sync those into `C:\rm`, then build from `C:\rm\android`. A successful build in `C:\rm` means nothing for source control until the same source changes are committed in `C:\Users\umerq\Desktop\remember-me-app`.
+The app repository is still the source of truth for JavaScript/TypeScript, assets, and `app.json`. Before every build, sync those into `C:\rm`, then build from `C:\rm\android`. A successful build in `C:\rm` means nothing for source control until the same source changes are committed in `C:\Users\umerq\Desktop\RM Active\remember-me-app`.
 
 ### Git and access notes
 
@@ -210,7 +217,7 @@ The app syncs the display name, word goal, and earned stickers. The website keep
 
 The website repository contains the schema and historical migrations:
 
-- `C:\Users\umerq\Desktop\remember-me-glass\src\lib\supabase.ts` — `SCHEMA_SQL` (base tables, RLS, trigger, indexes)
+- `C:\Users\umerq\Desktop\RM Active\remember-me-glass\src\lib\supabase.ts` — `SCHEMA_SQL` (base tables, RLS, trigger, indexes)
 - `SUPABASE_MIGRATION.sql` — subject/favorite/collection/reminder additions
 - `SUPABASE_MIGRATION_2.sql` — preference columns and `collections`
 
@@ -248,7 +255,7 @@ Do not promise working reminder emails until the missing function, secrets, depl
 
 ### The personal letter
 
-File: `C:\Users\umerq\Desktop\remember-me-glass\src\components\LetterBanner.tsx`  
+File: `C:\Users\umerq\Desktop\RM Active\remember-me-glass\src\components\LetterBanner.tsx`  
 Styling: `src/styles/glass.css`  
 Rendered at the top of the Write tab by `src/components/JournalEditor.tsx`.
 
@@ -276,6 +283,7 @@ Behavior:
 - The site persists journal state locally and signs in through Supabase.
 - On session start it fetches remote entries, pushes local-only entries, then merges.
 - Remote rows win when their `updatedAt` is newer or equal.
+- Entries and collections are fetched in 500-row pages with stable ordering, dedupe, and a no-progress guard; any page failure aborts the fetch instead of inferring deletions from incomplete data.
 - Realtime events are buffered during the first sync, then applied.
 - A local deletion set (`rm-deleted-ids`) is retained for 90 days to avoid resurrecting deleted entries.
 - Failed uploads are retried when the browser comes online.
@@ -296,7 +304,7 @@ This website sync path is **not** the same implementation as the app's sync path
 Known-good path:
 
 ```powershell
-cd C:\Users\umerq\Desktop\remember-me-glass
+cd C:\Users\umerq\Desktop\RM Active\remember-me-glass
 npm ci
 npm run type-check
 npm run build
@@ -497,17 +505,17 @@ File: `src/lib/updateService.ts`
 
 ```json
 {
-  "version": "2.2.3",
-  "versionCode": 13,
+  "version": "2.2.5",
+  "versionCode": 18,
   "notes": [
-    "Garden Year view now colors every day with its saved mood again.",
-    "Year view opens on recent months so new entries are visible right away.",
-    "Liquid-glass look, time-capsule reset, flower mark, kawaii sounds, reminders and sync are unchanged."
+    "Sync now reliably loads large journals with more than 1,000 entries or notebooks, in full and in order.",
+    "Includes the per-account isolation and sticker-sync fixes from 2.2.4.",
+    "Existing entries, notebooks, login, themes, reminders and time capsules are preserved when updating."
   ],
   "apkUrl": "https://github.com/umarduino/Remember_me_site/releases/latest/download/RememberMe.apk",
-  "sha256": "c7c3464f00cdb4a5bd334f180c87d1eda26ce39134438f5e13b7001100281ff3",
-  "sizeBytes": 92488231,
-  "publishedAt": "2026-12-17T06:27:54Z"
+  "sha256": "eb41dd917cd0b9bd4fb21ab4053118c2aa008ccd63fddd359c8f158ca6f3fac3",
+  "sizeBytes": 92498827,
+  "publishedAt": "2026-12-18T19:00:51Z"
 }
 ```
 
@@ -520,7 +528,7 @@ The current live manifest is exactly this release. Keep `sha256` lowercase hex a
 - The GitHub release must be a full, non-draft, non-prerelease release in **`umarduino/Remember_me_site`**, with an asset named exactly **`RememberMe.apk`**.
 - The release must be the repository's “latest” release for the stable download URL to resolve.
 - Once a release is live, do not replace its APK asset in place if clients may be downloading it. Ship a new higher version instead.
-- The updater can only be tested fully after the manifest and asset are live. The 2.2.0 → 2.2.1 and 2.2.3-preview.1 → 2.2.3 paths were tested successfully; repeat that on a spare device/test account before announcing a future release.
+- The updater can only be tested fully after the manifest and asset are live. The 2.2.0 → 2.2.1, 2.2.3-preview.1 → 2.2.3 and 2.2.5-preview.1 → 2.2.5 paths were tested successfully; repeat that on a spare device/test account before announcing a future release.
 
 ---
 
@@ -530,10 +538,10 @@ The current live manifest is exactly this release. Keep `sha256` lowercase hex a
 
 | Location | What it controls | Must update? |
 |---|---|---|
-| `C:\Users\umerq\Desktop\remember-me-app\app.json` → `expo.version` | Expo/JS metadata and native prebuild version name | Yes |
-| `C:\Users\umerq\Desktop\remember-me-app\app.json` → `expo.android.versionCode` | Expo/native prebuild version code | Yes |
+| `C:\Users\umerq\Desktop\RM Active\remember-me-app\app.json` → `expo.version` | Expo/JS metadata and native prebuild version name | Yes |
+| `C:\Users\umerq\Desktop\RM Active\remember-me-app\app.json` → `expo.android.versionCode` | Expo/native prebuild version code | Yes |
 | `C:\rm\android\app\build.gradle` → `versionName` / `versionCode` | **Actual APK identity used by the updater** | Yes, for every build |
-| `C:\Users\umerq\Desktop\remember-me-app\package.json` → `version` | JS package metadata | Recommended |
+| `C:\Users\umerq\Desktop\RM Active\remember-me-app\package.json` → `version` | JS package metadata | Recommended |
 | `public/update.json` in the site repo | What installed apps see as available | Only after approval |
 | GitHub release tag/asset | Download target | Only after approval |
 | Letter download link | Fixed MediaFire 2.2.1 download for Ammu | Do not change without permission |
@@ -577,7 +585,7 @@ Verified environment:
 Run from PowerShell. This copies app source and assets without touching the generated native project:
 
 ```powershell
-$app    = 'C:\Users\umerq\Desktop\remember-me-app'
+$app    = 'C:\Users\umerq\Desktop\RM Active\remember-me-app'
 $mirror = 'C:\rm'
 
 robocopy "$app\src"    "$mirror\src"    /MIR /NFL /NDL /NJH /NJS /NP
@@ -633,7 +641,7 @@ Do not skip the forced bundle task after changing JS/TS. A stale APK can otherwi
 
 ```powershell
 $apk = 'C:\rm\android\app\build\outputs\apk\release\app-release.apk'
-$out = 'C:\Users\umerq\Desktop\RememberMe-2.2.2-preview.1.apk' # example
+$out = 'C:\Users\umerq\Desktop\RM Active\apks version control\RememberMe-2.2.2-preview.1.apk' # example
 
 Copy-Item $apk $out -Force
 Get-Item $out | Select-Object FullName, Length, LastWriteTime
@@ -683,7 +691,7 @@ The release must live in the website repository because the updater's stable URL
 # Stage a file with the exact required asset name.
 $stage = 'C:\Users\umerq\AppData\Local\Temp\RememberMe-release'
 New-Item -ItemType Directory -Force $stage | Out-Null
-Copy-Item 'C:\Users\umerq\Desktop\RememberMe-2.2.2.apk' "$stage\RememberMe.apk" -Force
+Copy-Item 'C:\Users\umerq\Desktop\RM Active\apks version control\RememberMe-2.2.2.apk' "$stage\RememberMe.apk" -Force
 
 # Authenticate gh once if needed.
 gh auth status
@@ -701,7 +709,7 @@ Confirm the release is not a draft and not a pre-release, and that it is the rep
 
 ### C. Update the manifest
 
-Edit `C:\Users\umerq\Desktop\remember-me-glass\public\update.json`:
+Edit `C:\Users\umerq\Desktop\RM Active\remember-me-glass\public\update.json`:
 
 - `version`: final semantic version
 - `versionCode`: final APK code
@@ -716,13 +724,13 @@ Double-check that the hash matches the exact uploaded asset, not an earlier buil
 ### D. Commit, push, deploy
 
 ```powershell
-cd C:\Users\umerq\Desktop\remember-me-app
+cd C:\Users\umerq\Desktop\RM Active\remember-me-app
 git status
 git add .
 git commit -m "Release 2.2.2"
 git push origin main
 
-cd C:\Users\umerq\Desktop\remember-me-glass
+cd C:\Users\umerq\Desktop\RM Active\remember-me-glass
 git status
 git add .
 git commit -m "Publish 2.2.2 update manifest"
@@ -771,7 +779,7 @@ Use a preview suffix and monotonically increasing integer codes:
 | Stage | versionName | versionCode |
 |---|---|---|
 | Preview used for 2.2.3 | `2.2.3-preview.1` | `12` |
-| Current live | `2.2.3` | `13` |
+| Final for 2.2.3 | `2.2.3` | `13` |
 | Preview for 2.2.4 isolation fix | `2.2.4-preview.1` | `14` |
 | Preview for 2.2.4 sticker-sync fix | `2.2.4-preview.2` | `15` |
 | Final for 2.2.4 | `2.2.4` | `16` |
@@ -948,7 +956,7 @@ Do not “helpfully” publish while waiting.
 2. Check `git status` in both repositories. Do not overwrite uncommitted user work.
 3. Confirm current live state:
    - `update.json` version/versionCode/hash
-   - latest GitHub release `v2.2.3`
+   - latest GitHub release `v2.2.5`
    - live letter and MediaFire link
    - App Links verification if auth is involved
 4. Use a dedicated test account and test data only.
