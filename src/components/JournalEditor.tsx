@@ -6,6 +6,7 @@ import { TagPill } from './index'
 import { countWords, extractTags } from '@/lib/utils'
 import { CheckIcon, HourglassIcon, NotebookIcon, PhotoIcon } from './Icons'
 import { LetterBanner } from './LetterBanner'
+import { PhotoAnnouncement } from './PhotoAnnouncement'
 import { PendingPhotoTiles } from './Attachments'
 import { MAX_ATTACHMENTS_PER_ENTRY } from '@/lib/attachmentModel'
 import { preparePhotoSelection, revokePendingPhotos } from '@/lib/attachments'
@@ -140,6 +141,8 @@ export function JournalEditor() {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }} className="animate-fade-up">
+
+      <PhotoAnnouncement />
 
       <LetterBanner />
 

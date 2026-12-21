@@ -299,7 +299,7 @@ Do not promise working reminder emails until the missing function, secrets, depl
 
 | Tab | Purpose |
 |---|---|
-| Write | Letter banner, “On this day”, mood petals, title/body, tags, word goal, notebooks, time capsule, up to 4 photos (signed-in), save |
+| Write | Photo announcement note, letter banner, “On this day”, mood petals, title/body, tags, word goal, notebooks, time capsule, up to 4 photos (signed-in), save |
 | Garden | Mood month calendar, year-in-pixels, word cloud, streak, stickers |
 | Entries | Search, favorites, notebooks, date filters, entry modal (photo gallery + lightbox), edit/delete |
 | You | Account/cloud sign-in, stats, weekly recap, stickers, notebooks, preferences, reminders, Data card (ZIP backup with photos, Markdown, PDF, ZIP/JSON import) |
@@ -320,6 +320,16 @@ Behavior:
 - Light and dark themes, mobile width, close/reopen, and link target were tested.
 
 **Do not change the letter copy, the signature, or the MediaFire URL without explicit permission.** The link is intentionally to 2.2.1 even when the GitHub updater advances.
+
+### Photo announcement note
+
+File: `src/components/PhotoAnnouncement.tsx`  
+Styling: `src/styles/glass.css` (`.photo-note*`)  
+Rendered at the top of the Write tab by `src/components/JournalEditor.tsx`, just above the personal letter.
+
+- Dismissible small glass note: “hey :) photos option is here. I couldnt delay it when you asked for it so, enjoy, and stay safe <3” (copy exactly, no added punctuation).
+- Hidden state is `localStorage['rm-photos-note-tucked-away'] = '1'`; no reopen chip (unlike the letter).
+- Light/dark styling mirrors the rose-tinted glass of the letter.
 
 ### Website cloud sync
 
@@ -990,8 +1000,9 @@ Do not “helpfully” publish while waiting.
 | Path | Responsibility |
 |---|---|
 | `src/App.tsx` | Shell, tabs, header, install tip |
-| `src/components/JournalEditor.tsx` | Write tab; renders letter |
+| `src/components/JournalEditor.tsx` | Write tab; renders photo announcement note and letter |
 | `src/components/LetterBanner.tsx` | Personal letter and MediaFire CTA |
+| `src/components/PhotoAnnouncement.tsx` | Dismissible note announcing the photos option |
 | `src/components/Settings.tsx` | Account, preferences, Data card (backup/Markdown/PDF/import), sign-out |
 | `src/components/Attachments.tsx` | Photo picker/gallery/lightbox, edit photo tiles, pending previews |
 | `src/hooks/useSupabaseSync.ts` | Website cloud sync/realtime, timestamp comparison, sign-out pause, media-delete flush |
