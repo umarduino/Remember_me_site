@@ -1,8 +1,9 @@
 # Remember Me — Project Handover & Operations Guide
 
-**Last updated:** 2026-12-19
+**Last updated:** 2026-12-21
 **Current public release:** `2.2.5` (versionCode `18`)
 **Pending preview:** none.
+**Website picture attachments:** live on <https://remember-me-journal.vercel.app/>; **Android app attachments: not started yet** (see section 4).
 **Live website:** <https://remember-me-journal.vercel.app/>  
 **Shared backend:** Supabase project `adrfgcqwwmzcfyofcjfo`  
 **Android package:** `com.umo.rememberme`
@@ -16,6 +17,8 @@ There are three identical copies:
 - `C:\Users\umerq\Desktop\RM Active\remember-me-glass\PROJECT.md` — website repository
 
 Update all three together. The app and website repositories are the source of truth for code; this document is the source of truth for process.
+
+(There is also an older archived copy inside `C:\Users\umerq\Desktop\RM Active\RM FULL PACKAGE UP TO 15-12-26\RememberMe-PROJECT.md`. It is a 2026-12-14 snapshot kept with that archive and is intentionally **not** updated; never use it as the current handover.)
 
 ---
 
@@ -47,6 +50,7 @@ After approval, rebuild/finalize the release, verify it, then follow the release
 5. **Keep the signing identity.** Existing installs can only update if every future APK is signed with the same certificate. See section 11.
 6. **Commit and push both repositories after changes.** Do not leave a successful build only in `C:\rm`, which is not a Git repository.
 7. **Do not expose secrets.** Never commit `.env`, `.env.local`, service-role keys, OAuth client secrets, Vercel tokens, GitHub tokens, or the signing keystore.
+8. **Keep photos private.** Picture attachments live only in the private `journal-media` bucket; never expose public URLs, never put image bytes in localStorage or `entries.json`, and never sign or render sealed-capsule photos. Test attachments only with disposable accounts, never Ammu's real journal.
 
 ---
 
@@ -74,9 +78,11 @@ The v2.2.3 release was verified end-to-end on the Android emulator, including th
 
 Release `2.2.5` (versionCode `18`) adds paged fetching for entries/notebooks in both clients: stable `created_at`+`id` ordering, 500-row pages, dedupe/no-progress guards, and abort-on-any-page-error so sync never infers deletions from an incomplete fetch. It was verified on the emulator with a disposable account seeded to 1,005 extra entries (all 1,015 pulled locally, oldest included; remote cleanup then propagated only in that account). The live `public/update.json` points at the `v2.2.5` GitHub release asset `RememberMe.apk`.
 
+**Website picture attachments** were added on 2026-12-21 (site only; the Android app is still text-only). The additive Supabase migration `supabase-attachments-migration.sql` was applied to the live project by the user, and the website was verified against the real backend with disposable accounts A/B (private uploads, signed-URL viewing, sealed-capsule hiding, realtime, PDF/Markdown/ZIP export, cross-account ZIP import re-keying, edit/delete cleanup, re-import dedupe, console hygiene). The Android app must be brought to parity in a separate phase, delivered as a preview APK first; no release, `update.json`, or MediaFire link changed for this feature.
+
 ### Data recovery status
 
-- **Restored (2026-12-19):** The PDF backup was imported into `umarrbinqaiser@gmail.com` (`c10110dd-e083-4a67-bc57-604de5889b0a`) and the user confirmed all entries are back, including the 33 that had been missing. Take a fresh JSON export after sync settles so the restored journal has a clean backup.
+- **Restored (2026-12-19):** The PDF backup was imported into `umarrbinqaiser@gmail.com` (`c10110dd-e083-4a67-bc57-604de5889b0a`) and the user confirmed all entries are back, including the 33 that had been missing. Take a fresh ZIP backup from Settings after sync settles so the restored journal has a clean backup.
 - **Pending:** 23 older entries (14-25 March 2026) remain under `muhammadumar.uet.ee@gmail.com` (`dd0f9ceb-3fb6-4ea7-9593-d559a990ed14`). `C:\Users\umerq\Desktop\RM Active\recover-older-entries.sql` moves them to `umarrbinqaiser@gmail.com` by updating `user_id` only (no deletions); run it in the Supabase SQL Editor only if that move is still wanted.
 
 ---
@@ -96,14 +102,14 @@ Remember Me is a private journal for Ammu, made by Umo.
 ```text
 Browser / installed PWA
         │
-        │ Supabase JS (auth + Postgres + Realtime)
+        │ Supabase JS (auth + Postgres + Realtime + Storage)
         ▼
 Vercel static website ──────────────► Supabase project
-        │                              ▲
-        │ /update.json                 │ same accounts and tables
+        │                              ▲ Postgres + Realtime
+        │ /update.json                 │ private bucket journal-media
         │ /auth/app                    │
         ▼                              │
-Android app ───────────────────────────┘
+Android app ───────────────────────────┘  same accounts, tables, photo bucket
         │
         ├── checks /update.json on the website
         ├── downloads latest GitHub release APK
@@ -189,6 +195,7 @@ The website's Google button redirects to the site origin; the app deliberately r
 | `time_capsule_delivered` | boolean |
 | `is_favorite` | boolean |
 | `collection_id` | uuid, optional notebook |
+| `attachments` | jsonb array, default `'[]'`; photo metadata only (added 2026-12-21). See “Picture attachments” below. |
 | `word_count` | integer |
 | `created_at` | timestamptz |
 | `updated_at` | timestamptz |
@@ -205,6 +212,47 @@ The website's Google button redirects to the site origin; the app deliberately r
 
 The app syncs the display name, word goal, and earned stickers. The website keeps its theme/dark-mode preferences. Do not overwrite the website's theme preferences from the app without a product decision.
 
+### Picture attachments (website live 2026-12-21; Android pending)
+
+Files: `src/lib/attachmentModel.ts`, `src/lib/attachments.ts`, `src/hooks/useAttachmentUrls.ts`, `src/components/Attachments.tsx`, `src/components/JournalEditor.tsx`, `src/components/EntryModal.tsx`, `src/components/EntryCard.tsx`, `src/components/Settings.tsx`, `src/lib/backup.ts`, migration `supabase-attachments-migration.sql`.
+
+Backend (migration applied to the live project on 2026-12-21; the script is strictly additive and idempotent):
+
+- `journal_entries.attachments jsonb not null default '[]'` — metadata rides on the entry row and follows the same sync/LWW as the entry.
+- Private Storage bucket `journal-media` (JPEG only, 10 MB object limit). **No public URLs and no public bucket policy.**
+- Storage RLS policies allow a signed-in user to select/insert/delete only objects under their own `<auth.uid()>/...` prefix.
+- Object paths are deterministic: `<ownerId>/<entryId>/<attachmentId>.jpg` and `<ownerId>/<entryId>/<attachmentId>.thumb.jpg`.
+
+Metadata shape (`EntryAttachment` in `src/types/index.ts`):
+
+`{ id, path, thumbPath, name, mimeType, size, width, height, createdAt }`
+
+Client rules (website; Android parity required):
+
+- Max 4 photos per entry, ~10 MB source limit per photo. Photos are compressed client-side to ~1600 px long edge, JPEG quality ~0.80–0.82, EXIF/GPS stripped, and a 480 px thumbnail is generated.
+- Image bytes are never stored in localStorage or embedded in `entries.json`; local state keeps only `EntryAttachment` metadata. Composer previews use temporary `blob:` URLs revoked on save/cancel/removal.
+- Photos require a signed-in account on the website. Guest mode stays text-only (inline hint/sign-in shortcut); guest import of a photo-bearing backup aborts with a sign-in message and imports nothing.
+- Upload happens at save time (composer save, entry modal “Save changes”, backup import). A failed upload leaves the draft intact, shows the error, and removes any partially uploaded objects. If an entry disappears while an edit upload is finishing, the newly uploaded objects are cleaned up.
+- `upsertEntry` tries to write `attachments`; if the column is missing (`42703` / `PGRST204`) it retries once without `attachments` so text entries keep syncing on an un-migrated database.
+- Viewing/downloading photos uses short-lived signed URLs (1 hour TTL), requested in batches through `createSignedUrls` and cached in memory only; the cache is cleared on scope switch/account change and refreshed on expiry or image error. URLs are requested only when signed in and `activeScope === user.id`.
+- Sealed time capsule entries never request signed URLs and never render photos: `EntryCard` returns early for locked capsules, the gallery is hidden while `capsuleLocked`, and existing-photo tiles in edit mode are hidden while sealed (newly added pending photos still preview).
+- Deleting an entry removes its storage folder **only after** the remote row delete succeeds. Detaching a photo in an edit queues its paths in `pendingMediaDeletes` and removes them only after a full sync confirms every entry push/tombstone succeeded and the server holds the updated entry version (step 5b of `syncUser`).
+- `cacheControl: '31536000'` is intentional (paths are unique per attachment id). Supabase/Cloudflare caches authenticated storage downloads/sign responses per user session, so deletion checks must use `list`/`info`/`sign` and refusal for another account rather than A’s own direct re-download.
+
+Cross-account import re-keying (implemented in `src/lib/backup.ts`; **Android import must follow the same rule**):
+
+- `journal_entries.id` is a global primary key and RLS only lets an account update its own rows, so an entry from another account can never keep its original id on import.
+- Backups include each entry’s `userId` (the exporting owner). When importing as account X: entries whose `userId === X` keep their original UUID id (same-account restore/merge, dedupes cleanly). Every other entry gets a fresh deterministic UUID: `SHA-256('remember-me:import:<importerKey>:<sourceEntryId>')`, first 16 bytes, formatted as UUID v4 (`importerKey` = owner id, or `'guest'` when signed out; falls back to `randomUUID()` only if SubtleCrypto is unavailable).
+- The resolved target id is used before dedupe against `existingIds`, for upload paths, `uploadedByEntry`, local entries and tombstones. Attachment ids stay unchanged. Re-importing the same ZIP therefore dedupes with no uploads, and two importers of the same backup never collide on each other’s rows.
+- A legacy JSON backup without `userId` is treated as foreign (re-keyed). JSON-only imports drop photo metadata with a notice (`droppedPhotos`); they never leave dangling attachment references on cloud entries.
+
+Backup / export / import behavior (Settings → Data card):
+
+- Backup (`.zip`, `fflate`): `entries.json` (`{ version: 2, exportedAt, entries }` with full entry objects including `userId` and `attachments`) plus `media/<attachmentId>.jpg` (main photo bytes, stored uncompressed `level: 0`). Download errors produce no storage-remove or upload side effects.
+- Import accepts legacy `.json` and `.zip`. Photo-bearing imports are atomic: photos are re-uploaded under the importer’s account (480 px thumbnail regenerated), and on any failure/missing media/account change everything uploaded in that attempt is cleaned up and nothing is added.
+- Markdown export embeds thumbnails as data URIs (fetched via signed URLs only while signed in).
+- PDF export embeds photos via 1-hour signed URLs in a synchronously opened print window, waits for images (`load`/`error`, 20 s fallback), then calls `print()`; on error the popup is closed and an error notice shown.
+
 ### RLS, triggers, and realtime
 
 - RLS is enabled on `journal_entries`, `user_profiles`, and `collections`.
@@ -220,6 +268,7 @@ The website repository contains the schema and historical migrations:
 - `C:\Users\umerq\Desktop\RM Active\remember-me-glass\src\lib\supabase.ts` — `SCHEMA_SQL` (base tables, RLS, trigger, indexes)
 - `SUPABASE_MIGRATION.sql` — subject/favorite/collection/reminder additions
 - `SUPABASE_MIGRATION_2.sql` — preference columns and `collections`
+- `supabase-attachments-migration.sql` — picture attachments: `journal_entries.attachments`, private `journal-media` bucket, owner-folder Storage policies (additive and idempotent; already applied to the live project on 2026-12-21)
 
 The migrations are historical and not all idempotent (for example, policy creation can fail if rerun). For an existing live project, inspect the Supabase dashboard or take a database dump instead of blindly rerunning SQL. For a fresh disaster-recovery project, run the base schema first, then the migration files in order, and adjust duplicate `CREATE POLICY` statements if the base schema already created them.
 
@@ -241,6 +290,8 @@ Do not promise working reminder emails until the missing function, secrets, depl
 - Supabase JS
 - Tailwind utilities plus custom CSS variables; main visual system in `src/styles/glass.css`
 - `vite-plugin-pwa` for installability/offline caching
+- `fflate@0.8.2` for ZIP backup/restore
+- Supabase Storage (private bucket `journal-media`, signed URLs only)
 - Framer Motion, lucide icons, `react-hot-toast`
 - Optional AI module with local fallback; the local env has no Anthropic key, and active Claude AI must not be assumed unless Vercel is explicitly configured and tested
 
@@ -248,10 +299,10 @@ Do not promise working reminder emails until the missing function, secrets, depl
 
 | Tab | Purpose |
 |---|---|
-| Write | Letter banner, “On this day”, mood petals, title/body, tags, word goal, notebooks, time capsule, save |
+| Write | Letter banner, “On this day”, mood petals, title/body, tags, word goal, notebooks, time capsule, up to 4 photos (signed-in), save |
 | Garden | Mood month calendar, year-in-pixels, word cloud, streak, stickers |
-| Entries | Search, favorites, notebooks, date filters, entry modal, edit/delete |
-| You | Account/cloud sign-in, stats, weekly recap, stickers, notebooks, preferences, reminders, exports/import |
+| Entries | Search, favorites, notebooks, date filters, entry modal (photo gallery + lightbox), edit/delete |
+| You | Account/cloud sign-in, stats, weekly recap, stickers, notebooks, preferences, reminders, Data card (ZIP backup with photos, Markdown, PDF, ZIP/JSON import) |
 
 ### The personal letter
 
@@ -282,13 +333,16 @@ Behavior:
 
 - The site persists journal state locally and signs in through Supabase.
 - On session start it fetches remote entries, pushes local-only entries, then merges.
-- Remote rows win when their `updatedAt` is newer or equal.
+- Remote rows win when their `updatedAt` is newer or equal. Timestamps are compared as instants (`Date.parse`), not raw strings, because PostgREST returns `updated_at` as `...625+00:00` while locally written entries use `...625Z`; raw string comparison treated the same instant as newer and made every full sync re-upload every locally-written entry.
+- Entry writes are never sent with a revoked token: clicking Sign out calls `suspendSyncForSignOut()` first (registered in `src/lib/syncEvents.ts`), which stops the sync loop/timers, waits (up to 3 s) for any in-flight sync pass or direct push to settle, and then lets `supabase.auth.signOut()` revoke the session; if both network and local sign-out fail, `resumeSyncAfterFailedSignOut()` restarts sync.
+- Failed direct pushes are remembered in a module-level `failedPushKeysRef` (cleared on success/sign-out/cleanup) and skipped by the push effect so a failing entry cannot retrigger the effect in a loop; full sync owns retries.
 - Entries and collections are fetched in 500-row pages with stable ordering, dedupe, and a no-progress guard; any page failure aborts the fetch instead of inferring deletions from incomplete data.
 - Realtime events are buffered during the first sync, then applied.
 - A local deletion set (`rm-deleted-ids`) is retained for 90 days to avoid resurrecting deleted entries.
 - Failed uploads are retried when the browser comes online.
 - Signing out resets the local entry list in the UI; cloud rows remain, but unsynced local edits can be lost. Let the initial sync finish and export a backup before signing out if anything is pending.
 - Collection syncing is simpler than entry syncing and has the `updated_at` limitation noted above.
+- Photos are handled by the attachment subsystem described in section 4 (“Picture attachments”): metadata rides `journal_entries.attachments`, objects live in the private `journal-media` bucket, and pending media deletions are flushed only after the server confirms the updated entry version.
 
 This website sync path is **not** the same implementation as the app's sync path. Do not assume invariants from the app's core sync code apply here. Do not test deletions or large merges on the real account.
 
@@ -382,6 +436,8 @@ Current behavior:
 - Stickers are an append-only union per account: full sync re-evaluates stickers from the merged local history, profile pushes fetch the latest remote profile and merge stickers before writing, realtime profile rows merge stickers, and notebook creation/entry edits/imports evaluate stickers immediately.
 - Entry/notebook fetches are paged (500 rows, stable ordering, dedupe + no-progress guard); any page error aborts sync rather than risking delete inference from partial data. This matters only above ~1,000 rows.
 - Sign-out clears the Supabase session and switches to the separate device-only journal; it does not delete or upload the previous account's local database.
+
+**Picture attachments (not yet in the Android app):** The website supports private photos (see section 4). Android parity is the next planned phase and must be delivered as a preview APK first. It must follow the same backend contract: `attachments` metadata on `journal_entries`, private `journal-media` bucket, signed URLs only, `<userId>/<entryId>/<attachmentId>[.thumb].jpg` paths, 4-photo limit, ~1600 px JPEG + 480 px thumbnail, EXIF stripped, sealed-capsule hiding, deferred cleanup only after confirmed row updates/deletes, ZIP backup/restore with cross-account deterministic re-keying, and JSON imports dropping photo metadata with a notice. Existing 2.2.5 installs must keep reading/writing text entries untouched (`attachments` defaults to `[]`); a preview must never touch `update.json` or the MediaFire letter link.
 
 **Legacy code warning:** `src/core/sync/engine.ts` and `src/core/sync/api.ts` are an older outbox/cursor sync design. They are not imported by the current app. Do not assume the “INV” comments in that engine describe the active sync behavior. The active behavior is in `cloudSyncContext.tsx` and `cloudSync.ts`. If you ever migrate back to the engine, test exhaustively first.
 
@@ -829,6 +885,9 @@ Do not “helpfully” publish while waiting.
 - Confirm the site and app see each other's changes.
 - Verify live changes with the service worker blocked or after a hard reload.
 - Never use Ammu's real account for destructive tests.
+- Pictures (disposable accounts only): compose with 2+ photos while signed in, 4-photo limit, ~10 MB reject, blob previews revoked on save/cancel, guest mode stays text-only with sign-in hint, reload persistence, card thumbnails + lightbox, sealed-capsule photos never signed/displayed, realtime second tab, edit remove/add with deferred cleanup, delete folder cleanup, PDF/Markdown/ZIP exports, ZIP import as another account (re-keyed ids, photos re-uploaded under importer, re-import dedupe with no uploads), JSON import drops photo metadata with notice, guest import of a photo backup aborts, and zero sync/RLS console errors including at sign-out.
+- Sync regressions: a manual full sync of an unchanged journal uploads zero entries, and no entry POST is issued between a logout request and the next sign-in.
+- Real-backend E2E and mock suites live in `C:\Users\umerq\AppData\Local\Temp\opencode\` (`att-cloud-e2e.mjs`, `att-core.mjs`, `att-backup.mjs`, `att-errors.mjs`, `att-mock-backend.mjs`, `att-test-lib.mjs`, `att-cleanup-leftovers.mjs`). They are disposable local test tooling, not part of either repository; A/B test accounts must be left at baseline (6 rows / 10 rows, empty storage roots) after every run.
 
 ### Android app
 
@@ -882,6 +941,14 @@ Do not “helpfully” publish while waiting.
 18. **A live release should never be replaced in place.** Ship a new higher version if a fix is needed.
 19. **Use Expo SDK 58's versioned docs.** `AGENTS.md` explicitly warns that API memory is unreliable. Use `npx expo install` for compatible packages.
 20. **The letter is personal content, not a marketing surface.** Do not rewrite it or update its fixed MediaFire link as part of a routine app release.
+21. **Photos are private, never public.** Bucket `journal-media` must stay private; only short-lived signed URLs may reach the UI/PDF/Markdown. Never put image bytes or data URLs in localStorage or `entries.json`. Sealed time-capsule photos must never be signed or rendered.
+22. **Foreign entry ids cannot be kept on import.** `journal_entries.id` is a global primary key with owner-only RLS. Cross-account imports must re-key entries deterministically (`SHA-256('remember-me:import:<importerKey>:<sourceEntryId>')`, first 16 bytes as UUID v4) before dedupe/upload; same-account imports keep their ids. Keep Android import in parity.
+23. **PostgREST timestamps end in `+00:00`, local ISO strings end in `Z`.** Never compare them with raw string operators; parse to instants (`compareUpdatedAt` in `useSupabaseSync.ts`). Otherwise every full sync re-uploads locally-written entries.
+24. **Authenticated Storage GETs/sign responses are CDN-cached per user session.** After deleting/replacing an object, the uploader’s own direct download may still be served from cache; verify deletion with `list`/`info`/`sign` and refusal for another account instead. Keep unique paths per attachment id and `cacheControl: '31536000'`.
+25. **Storage cleanup is deferred, never eager.** Deleting an entry queues its known paths and removes the folder only after the remote row delete succeeds; detaching a photo in an edit queues `pendingMediaDeletes` and removes objects only after a full sync confirms the row change. Never delete objects before the row change succeeds.
+26. **Guest mode is text-only on the website.** Photo buttons require sign-in; importing a photo-bearing backup while signed out must abort without writing anything. JSON-only imports drop photo metadata with a notice.
+27. **Sign-out revokes the token before `SIGNED_OUT` fires.** Pause background sync (`suspendSyncForSignOut`) before calling `supabase.auth.signOut()`, and resume if sign-out fails, so no entry write goes out with a revoked token.
+28. **`RM FULL PACKAGE UP TO 15-12-26\RememberMe-PROJECT.md` is an old archive snapshot.** Do not edit or trust it; the three live copies are listed at the top of this document.
 
 ---
 
@@ -925,11 +992,18 @@ Do not “helpfully” publish while waiting.
 | `src/App.tsx` | Shell, tabs, header, install tip |
 | `src/components/JournalEditor.tsx` | Write tab; renders letter |
 | `src/components/LetterBanner.tsx` | Personal letter and MediaFire CTA |
-| `src/components/Settings.tsx` | Account, preferences, export/import |
-| `src/hooks/useSupabaseSync.ts` | Website cloud sync/realtime |
-| `src/lib/supabase.ts` | Supabase client, row mappers, base schema |
-| `src/store/useStore.ts` | Zustand journal state/actions |
-| `src/styles/glass.css` | Liquid-glass visual system, letter styles |
+| `src/components/Settings.tsx` | Account, preferences, Data card (backup/Markdown/PDF/import), sign-out |
+| `src/components/Attachments.tsx` | Photo picker/gallery/lightbox, edit photo tiles, pending previews |
+| `src/hooks/useSupabaseSync.ts` | Website cloud sync/realtime, timestamp comparison, sign-out pause, media-delete flush |
+| `src/hooks/useAttachmentUrls.ts` | Signed-URL hook tied to the active account scope |
+| `src/lib/supabase.ts` | Supabase client, row mappers, base schema, `upsertEntry` pre-migration fallback |
+| `src/lib/attachments.ts` | Image compression/upload, signed-URL cache, object/folder deletion |
+| `src/lib/attachmentModel.ts` | `EntryAttachment` normalization, owner checks, path helpers, limits |
+| `src/lib/backup.ts` | ZIP v2 backup/import, legacy JSON import, cross-account re-keying, Markdown/PDF export |
+| `src/lib/syncEvents.ts` | Sync trigger + sign-out suspend/resume bridge |
+| `src/store/useStore.ts` | Zustand journal state/actions, `pendingMediaDeletes` queue, scope switching |
+| `src/styles/glass.css` | Liquid-glass visual system, letter styles, attachment styles |
+| `src/types/index.ts` | `JournalEntry`, `EntryAttachment` types |
 | `public/update.json` | Live in-app update manifest |
 | `public/.well-known/assetlinks.json` | Android App Links certificate |
 | `public/site.webmanifest` | PWA manifest |
@@ -937,6 +1011,7 @@ Do not “helpfully” publish while waiting.
 | `supabase/functions/send-reminders/index.ts` | Incomplete reminder edge function |
 | `SUPABASE_MIGRATION.sql` | Historical schema migration |
 | `SUPABASE_MIGRATION_2.sql` | Historical schema migration |
+| `supabase-attachments-migration.sql` | Additive picture-attachments migration (applied to live project) |
 
 ### Build mirror
 
@@ -963,5 +1038,6 @@ Do not “helpfully” publish while waiting.
 5. If changing the app, follow the preview → test → explicit approval → release workflow.
 6. Never publish a preview.
 7. After any release, verify the live APK hash, the manifest, the updater path, and both repositories' clean/pushed state.
+8. Website picture attachments are live (section 4). Android attachment parity is the next phase: preview APK only, no release/`update.json`/MediaFire changes until explicit approval.
 
 Remember why this exists. The software is careful because the journal matters, and the letter and the person it was written for matter more than the release process.
