@@ -9,7 +9,7 @@ import {
 import { deleteEntryAttachmentFolder } from '@/lib/attachments'
 import { entryAttachmentPaths } from '@/lib/attachmentModel'
 import { GUEST_SCOPE, pruneTombstones, type PreferencesPatch } from '@/lib/scopeStorage'
-import { setSyncTrigger, requestSyncNow } from '@/lib/syncEvents'
+import { setSyncTrigger, setSyncSignOutControl, requestSyncNow } from '@/lib/syncEvents'
 import { THEMES } from '@/lib/constants'
 import type { Collection, JournalEntry, StickerKey, ThemeKey, UserProfile } from '@/types'
 import type { RealtimeChannel, Session } from '@supabase/supabase-js'
@@ -22,9 +22,23 @@ const syncedKeysRef = { current: new Set<string>() }
 // "Try sync now" or the scheduled retry) so re-renders from a sync pass cannot
 // retrigger the push effect in a tight failure loop.
 const failedPushKeysRef = { current: new Set<string>() }
+// Direct pushes started by the push effect that have not settled yet. Sign-out
+// waits for them (briefly) before revoking the session token.
+const pendingPushPromises = new Set<Promise<void>>()
 
 function keyOf(entry: { id: string; updatedAt: string }): string {
   return `${entry.id}-${entry.updatedAt}`
+}
+
+// PostgREST returns `timestamptz` values as `2026-12-21T16:12:41.625+00:00`
+// while entries written on this device use `...625Z`. Comparing those as raw
+// strings treats the same instant as different (`Z` > `+`), which made every
+// full sync re-upload every entry last written locally. Compare instants.
+function compareUpdatedAt(a: string, b: string): number {
+  const ta = Date.parse(a)
+  const tb = Date.parse(b)
+  if (!Number.isNaN(ta) && !Number.isNaN(tb)) return ta === tb ? 0 : (ta > tb ? 1 : -1)
+  return a === b ? 0 : (a > b ? 1 : -1)
 }
 
 function errorMessage(err: unknown): string {
@@ -101,6 +115,8 @@ export function useSupabaseSync() {
     let channel: RealtimeChannel | null = null
     let runningGen: number | null = null
     let syncQueued = false
+    let suspended = false
+    let activeRun: Promise<void> | null = null
     let retryTimer: ReturnType<typeof setTimeout> | null = null
     const remoteDeletedIds = new Set<string>()
 
@@ -134,7 +150,7 @@ export function useSupabaseSync() {
                 if (s.activeScope !== userId) return s
                 if (s.tombstones[entry.id]) return s
                 const existing = s.entries.find(e => e.id === entry.id)
-                if (existing && existing.updatedAt >= entry.updatedAt) return s
+                if (existing && compareUpdatedAt(existing.updatedAt, entry.updatedAt) >= 0) return s
                 const updated = existing
                   ? s.entries.map(e => e.id === entry.id ? entry : e)
                   : [entry, ...s.entries]
@@ -160,7 +176,7 @@ export function useSupabaseSync() {
       })
     }
 
-    const stopActiveSync = () => {
+    const haltActiveWork = () => {
       generation += 1
       clearRetry()
       syncQueued = false
@@ -172,8 +188,45 @@ export function useSupabaseSync() {
       syncedKeysRef.current = new Set()
       failedPushKeysRef.current.clear()
       remoteDeletedIds.clear()
+    }
+
+    const stopActiveSync = () => {
+      haltActiveWork()
+      suspended = false
       currentUserId = null
       activeSbUser = null
+    }
+
+    // Pause sync for sign-out: stop the loop and timers, then give any write
+    // already on the wire (bounded) a chance to finish before the token is
+    // revoked. If sign-out cannot complete, resumeSync restarts the session.
+    const suspendSync = async () => {
+      if (disposed || !currentUserId) return
+      suspended = true
+      haltActiveWork()
+      const pending: Promise<unknown>[] = [...pendingPushPromises]
+      if (activeRun) pending.push(activeRun)
+      if (pending.length === 0) return
+      let timer: ReturnType<typeof setTimeout> | null = null
+      try {
+        await Promise.race([
+          Promise.allSettled(pending),
+          new Promise<void>(resolve => { timer = setTimeout(resolve, 3000) }),
+        ])
+      } finally {
+        if (timer !== null) clearTimeout(timer)
+      }
+    }
+
+    const resumeSync = () => {
+      if (disposed || !suspended) return
+      suspended = false
+      if (!currentUserId || !activeSbUser) return
+      if (useStore.getState().activeScope !== currentUserId) return
+      const gen = generation
+      startRealtime(gen, currentUserId)
+      useStore.setState({ syncStatus: 'syncing', syncError: null })
+      void runFullSync(gen, 'signout-cancelled')
     }
 
     const scheduleRetry = (gen: number, delay: number) => {
@@ -313,7 +366,7 @@ export function useSupabaseSync() {
         if (tombstones[entry.id] || foreignEntry(entry, userId)) continue
         const owned: JournalEntry = entry.userId === userId ? entry : { ...entry, userId }
         const remote = remoteById.get(entry.id)
-        if (!remote || owned.updatedAt > remote.updatedAt) {
+        if (!remote || compareUpdatedAt(owned.updatedAt, remote.updatedAt) > 0) {
           try {
             await upsertEntry(owned)
             if (!alive(gen, userId)) return { hadErrors }
@@ -360,7 +413,7 @@ export function useSupabaseSync() {
       for (const [id, remote] of remoteById.entries()) {
         if (liveTombstones[id] || remoteDeletedIds.has(id) || remote.userId !== userId) continue
         const local = mergedMap.get(id)
-        if (!local || remote.updatedAt >= local.updatedAt) {
+        if (!local || compareUpdatedAt(remote.updatedAt, local.updatedAt) >= 0) {
           mergedMap.set(id, remote)
           syncedKeysRef.current.add(keyOf(remote))
           confirmedEntryVersions.set(remote.id, remote.updatedAt)
@@ -526,15 +579,7 @@ export function useSupabaseSync() {
       return { hadErrors, error: firstError }
     }
 
-    async function runFullSync(gen: number, reason: string) {
-      if (disposed || gen !== generation) return
-      if (!currentUserId || !activeSbUser) return
-      const userId = currentUserId
-      const sbUser = activeSbUser
-      if (runningGen === gen) {
-        syncQueued = true
-        return
-      }
+    async function runFullSyncInner(gen: number, reason: string, userId: string, sbUser: SbUser) {
       runningGen = gen
       clearRetry()
       if (useStore.getState().activeScope === userId) {
@@ -569,7 +614,7 @@ export function useSupabaseSync() {
         scheduleRetry(gen, offline ? 15000 : 5000)
       } finally {
         if (runningGen === gen) runningGen = null
-        if (syncQueued && !disposed) {
+        if (syncQueued && !disposed && !suspended) {
           syncQueued = false
           if (currentUserId && activeSbUser) {
             setTimeout(() => { void runFullSync(generation, 'queued') }, 50)
@@ -578,8 +623,24 @@ export function useSupabaseSync() {
       }
     }
 
+    function runFullSync(gen: number, reason: string): Promise<void> {
+      if (disposed || suspended || gen !== generation) return Promise.resolve()
+      const userId = currentUserId
+      const sbUser = activeSbUser
+      if (!userId || !sbUser) return Promise.resolve()
+      if (runningGen === gen) {
+        syncQueued = true
+        return Promise.resolve()
+      }
+      const run = runFullSyncInner(gen, reason, userId, sbUser)
+      activeRun = run
+      const clearActive = () => { if (activeRun === run) activeRun = null }
+      run.then(clearActive, clearActive)
+      return run
+    }
+
     setSyncTrigger(() => {
-      if (disposed || !currentUserId || !activeSbUser) return
+      if (disposed || suspended || !currentUserId || !activeSbUser) return
       if (!canSyncNow()) {
         if (useStore.getState().activeScope === currentUserId) {
           useStore.setState({ syncStatus: 'offline', syncError: null })
@@ -588,6 +649,7 @@ export function useSupabaseSync() {
       }
       void runFullSync(generation, 'requested')
     })
+    setSyncSignOutControl({ suspend: suspendSync, resume: resumeSync })
 
     const applySession = (session: Session | null) => {
       if (disposed) return
@@ -697,6 +759,7 @@ export function useSupabaseSync() {
       generation += 1
       subscription.unsubscribe()
       setSyncTrigger(null)
+      setSyncSignOutControl(null)
       window.removeEventListener('online', handleOnline)
       document.removeEventListener('visibilitychange', handleVisibility)
       window.clearInterval(intervalId)
@@ -728,7 +791,7 @@ export function useSupabaseSync() {
       if (synced.has(key) || failedPushKeysRef.current.has(key)) continue
       synced.add(key)
       const owned: JournalEntry = entry.userId === userId ? entry : { ...entry, userId }
-      upsertEntry(owned)
+      const push: Promise<void> = upsertEntry(owned)
         .then(() => {
           failedPushKeysRef.current.delete(key)
           const current = useStore.getState()
@@ -768,6 +831,9 @@ export function useSupabaseSync() {
             if (!alreadyFailed) requestSyncNow('push-retry')
           }
         })
+      pendingPushPromises.add(push)
+      const clearPendingPush = () => { pendingPushPromises.delete(push) }
+      push.then(clearPendingPush, clearPendingPush)
     }
   }, [entries, user, isAuthenticated, isSyncReady, activeScope])
 }

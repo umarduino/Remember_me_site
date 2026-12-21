@@ -263,6 +263,8 @@ export interface BackupAttachmentRef {
 
 export interface ParsedBackupEntry {
   id: string
+  /** Account that owned this entry when the backup was exported (null if the file didn't say). */
+  sourceUserId: string | null
   subject: string
   content: string
   mood: MoodKey | null
@@ -321,6 +323,7 @@ function buildParsedEntries(raw: unknown[], media: Map<string, Uint8Array>, isZi
     const content = item.content
     entries.push({
       id: item.id,
+      sourceUserId: typeof item.userId === 'string' ? item.userId : null,
       subject: typeof item.subject === 'string' ? item.subject : '',
       content,
       mood: (typeof item.mood === 'string' ? item.mood : null) as MoodKey | null,
@@ -408,14 +411,54 @@ export interface ImportResult {
   droppedPhotos: number
 }
 
+function isUuidLike(value: string): boolean {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)
+}
+
+async function deriveImportedEntryId(importerKey: string, sourceEntryId: string): Promise<string> {
+  const data = new TextEncoder().encode(`remember-me:import:${importerKey}:${sourceEntryId}`)
+  if (globalThis.crypto?.subtle?.digest) {
+    try {
+      const digest = new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', data))
+      const bytes = digest.slice(0, 16)
+      bytes[6] = (bytes[6] & 0x0f) | 0x40 // UUID version 4 shape
+      bytes[8] = (bytes[8] & 0x3f) | 0x80 // RFC 4122 variant
+      const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
+      return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+    } catch (err) {
+      console.warn('[backup] could not derive a deterministic entry id:', err)
+    }
+  }
+  return globalThis.crypto.randomUUID()
+}
+
+async function resolveImportedEntryId(entry: ParsedBackupEntry, ownerId: string | null): Promise<string> {
+  // `journal_entries.id` is a global primary key and RLS only allows an account
+  // to update its own rows, so an entry from another account can never keep its
+  // original id. Entries that belong to the signed-in importer keep their id
+  // (merging cleanly with existing rows); everything else gets a deterministic
+  // id scoped to the importer so re-importing the same backup still dedupes.
+  if (ownerId && entry.sourceUserId === ownerId && isUuidLike(entry.id)) return entry.id
+  return deriveImportedEntryId(ownerId ?? 'guest', entry.id)
+}
+
+interface ResolvedImportEntry {
+  source: ParsedBackupEntry
+  targetId: string
+}
+
 export async function importParsedBackup(parsed: ParsedBackup): Promise<ImportResult> {
   const initial = useStore.getState()
   const signedIn = !!(initial.isAuthenticated && initial.user && initial.activeScope === initial.user.id)
   const ownerId = signedIn && initial.user ? initial.user.id : null
   const existingIds = new Set(initial.entries.map(e => e.id))
-  const candidates = parsed.entries.filter(e => !existingIds.has(e.id))
-  const skippedBefore = parsed.entries.length - candidates.length
-  const candidateHasPhotos = candidates.some(e => e.attachments.length > 0)
+  const resolved: ResolvedImportEntry[] = []
+  for (const source of parsed.entries) {
+    resolved.push({ source, targetId: await resolveImportedEntryId(source, ownerId) })
+  }
+  const candidates = resolved.filter(r => !existingIds.has(r.targetId))
+  const skippedBefore = resolved.length - candidates.length
+  const candidateHasPhotos = candidates.some(r => r.source.attachments.length > 0)
 
   if (candidateHasPhotos && !ownerId) {
     throw new BackupError('Sign in to import a backup with photos. Nothing was imported.')
@@ -426,7 +469,8 @@ export async function importParsedBackup(parsed: ParsedBackup): Promise<ImportRe
 
   try {
     for (const candidate of candidates) {
-      if (candidate.attachments.length === 0) continue
+      const source = candidate.source
+      if (source.attachments.length === 0) continue
       if (!ownerId) {
         throw new BackupError('Sign in to import a backup with photos. Nothing was imported.')
       }
@@ -434,19 +478,19 @@ export async function importParsedBackup(parsed: ParsedBackup): Promise<ImportRe
       if (!(live.isAuthenticated && live.user?.id === ownerId && live.activeScope === ownerId)) {
         throw new BackupError('Your account changed during the import. Nothing was imported.')
       }
-      if (candidate.attachments.length > MAX_ATTACHMENTS_PER_ENTRY) {
+      if (source.attachments.length > MAX_ATTACHMENTS_PER_ENTRY) {
         throw new BackupError(`Each entry can have up to ${MAX_ATTACHMENTS_PER_ENTRY} photos. Nothing was imported.`)
       }
       const prepared: UploadablePhoto[] = []
-      for (const att of candidate.attachments) {
+      for (const att of source.attachments) {
         const bytes = parsed.media.get(att.id)
         if (!bytes) {
           throw new BackupError('This backup is missing a photo for one of its entries. Nothing was imported.')
         }
         prepared.push(await prepareImportedPhoto(bytes, { id: att.id, name: att.name, createdAt: att.createdAt }))
       }
-      const uploaded = await uploadPreparedPhotos(ownerId, candidate.id, prepared)
-      uploadedByEntry.set(candidate.id, uploaded)
+      const uploaded = await uploadPreparedPhotos(ownerId, candidate.targetId, prepared)
+      uploadedByEntry.set(candidate.targetId, uploaded)
       uploadedPaths.push(...uploaded.flatMap(attachmentPathsOf))
     }
   } catch (err) {
@@ -469,21 +513,22 @@ export async function importParsedBackup(parsed: ParsedBackup): Promise<ImportRe
   let photos = 0
   let droppedPhotos = 0
 
-  for (const c of candidates) {
-    const uploaded = uploadedByEntry.get(c.id) ?? []
-    if (liveExisting.has(c.id)) {
+  for (const candidate of candidates) {
+    const c = candidate.source
+    const uploaded = uploadedByEntry.get(candidate.targetId) ?? []
+    if (liveExisting.has(candidate.targetId)) {
       skipped += 1
       unusedUploadedPaths.push(...uploaded.flatMap(attachmentPathsOf))
       continue
     }
-    liveExisting.add(c.id)
+    liveExisting.add(candidate.targetId)
     const attachments = ownerId ? uploaded.filter(a => attachmentBelongsToOwner(a, ownerId)) : []
     if (c.attachments.length === 0 && c.attachmentMetadataCount > 0) {
       droppedPhotos += c.attachmentMetadataCount
     }
     photos += attachments.length
     newEntries.push({
-      id: c.id,
+      id: candidate.targetId,
       userId: ownerId ?? 'local',
       subject: c.subject,
       content: c.content,

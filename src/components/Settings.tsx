@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useStore } from '@/store/useStore'
 import { isSupabaseConfigured, signInWithGoogle, signInWithEmail, signUpWithEmail, signOut, signOutLocal } from '@/lib/supabase'
-import { requestSyncNow } from '@/lib/syncEvents'
+import { requestSyncNow, suspendSyncForSignOut, resumeSyncAfterFailedSignOut } from '@/lib/syncEvents'
 import { THEMES, STICKERS } from '@/lib/constants'
 import type { ThemeKey } from '@/types'
 import { useNotifications } from '@/hooks/useNotifications'
@@ -95,11 +95,15 @@ export function Settings() {
     setAuthError('')
     setNotice('')
     try {
+      // Pause background sync and let any write already on the wire settle
+      // before the session token is revoked on the server.
+      await suspendSyncForSignOut()
       await signOut()
     } catch {
       try {
         await signOutLocal()
       } catch (err) {
+        resumeSyncAfterFailedSignOut()
         setAuthError(err instanceof Error ? err.message : 'Could not sign out on this device. Try refreshing the page.')
       }
     } finally {
