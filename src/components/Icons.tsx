@@ -213,6 +213,16 @@ export function UploadIcon(props: IconProps) {
   )
 }
 
+export function PhotoIcon(props: IconProps) {
+  return (
+    <Svg {...props}>
+      <rect x="3.6" y="5" width="16.8" height="14" rx="2.6" />
+      <circle cx="8.6" cy="9.6" r="1.4" />
+      <path d="M4.4 16.4 9 12l3.2 2.9 2.6-2.3 4.8 4.2" />
+    </Svg>
+  )
+}
+
 export function ClockIcon(props: IconProps) {
   return (
     <Svg {...props}>

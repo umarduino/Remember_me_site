@@ -1,13 +1,32 @@
 import { useEffect, useRef, useState } from 'react'
 import { useStore } from '@/store/useStore'
 import { isSupabaseConfigured, signInWithGoogle, signInWithEmail, signUpWithEmail, signOut, signOutLocal } from '@/lib/supabase'
-import { countWords } from '@/lib/utils'
 import { requestSyncNow } from '@/lib/syncEvents'
 import { THEMES, STICKERS } from '@/lib/constants'
-import type { JournalEntry, MoodKey, ThemeKey } from '@/types'
+import type { ThemeKey } from '@/types'
 import { useNotifications } from '@/hooks/useNotifications'
+import { normalizeAttachments } from '@/lib/attachmentModel'
+import { requestAttachmentUrls } from '@/lib/attachments'
+import {
+  buildBackupZip,
+  buildMarkdownExport,
+  buildPdfHtml,
+  importParsedBackup,
+  parseBackupFile,
+} from '@/lib/backup'
 import { HelpGuide } from './HelpGuide'
-import { AppMark, BracesIcon, FileTextIcon, HeartIcon, MinusIcon, PagesIcon, PlusIcon, SprigMark, UploadIcon } from './Icons'
+import { AppMark, DownloadIcon, FileTextIcon, HeartIcon, MinusIcon, PagesIcon, PlusIcon, SprigMark, UploadIcon } from './Icons'
+
+function triggerDownload(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename
+  document.body.appendChild(a)
+  a.click()
+  a.remove()
+  setTimeout(() => URL.revokeObjectURL(url), 1500)
+}
 
 function formatReminderValue(t: { hour: number; minute: number } | null): string {
   return t ? `${String(t.hour).padStart(2, '0')}:${String(t.minute).padStart(2, '0')}` : ''
@@ -31,6 +50,8 @@ export function Settings() {
   const [authLoading, setAuthLoading] = useState(false)
   const [signingOut, setSigningOut] = useState(false)
   const [goalInput, setGoalInput] = useState(String(wordCountGoal || ''))
+  const [dataBusy, setDataBusy] = useState<null | 'backup' | 'markdown' | 'pdf' | 'import'>(null)
+  const [dataNotice, setDataNotice] = useState<{ kind: 'ok' | 'error' | 'info'; text: string } | null>(null)
 
   // Reminder time belongs to the active account (guest uses the device value).
   const accountReminder = isAuthenticated && user && activeScope === user.id
@@ -133,165 +154,142 @@ export function Settings() {
     }
   }
 
-  const handleExportJSON = () => {
-    const blob = new Blob([JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), entries }, null, 2)], { type: 'application/json' })
-    const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `remember-me-backup-${new Date().toISOString().slice(0,10)}.json` })
-    a.click(); URL.revokeObjectURL(a.href)
-  }
-
-  const handleExportMarkdown = () => {
-    const lines = ['# Remember Me — Journal Export', `Exported: ${new Date().toLocaleDateString()}`, '']
-    entries.forEach(e => {
-      const d = new Date(e.createdAt)
-      lines.push(`## ${d.toLocaleDateString('en-US', { weekday:'long', year:'numeric', month:'long', day:'numeric' })}`)
-      if (e.subject) lines.push(`### ${e.subject}`)
-      if (e.mood) lines.push(`*Mood: ${e.mood}*`)
-      lines.push('', e.content, '')
-      if (e.tags.length) lines.push(`Tags: ${e.tags.join(' ')}`)
-      lines.push('\n---\n')
-    })
-    const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(new Blob([lines.join('\n')], { type: 'text/markdown' })), download: `remember-me-journal-${new Date().toISOString().slice(0,10)}.md` })
-    a.click(); URL.revokeObjectURL(a.href)
-  }
-
-
-  const handleExportPDF = () => {
-    const moodColors: Record<string, string> = {
-      joy: '#F6C95E', calm: '#8AB49A', sad: '#89A8C8',
-      love: '#E8A0B4', fire: '#E8825A', dream: '#B8A0D8',
+  const handleExportBackup = async () => {
+    if (dataBusy) return
+    setDataBusy('backup')
+    setDataNotice(null)
+    try {
+      const currentEntries = useStore.getState().entries
+      const { blob, photoCount } = await buildBackupZip(currentEntries)
+      triggerDownload(blob, `remember-me-backup-${new Date().toISOString().slice(0, 10)}.zip`)
+      setDataNotice({
+        kind: 'ok',
+        text: `Backup downloaded: ${currentEntries.length} ${currentEntries.length === 1 ? 'entry' : 'entries'}`
+          + (photoCount > 0 ? ` and ${photoCount} ${photoCount === 1 ? 'photo' : 'photos'}.` : '.'),
+      })
+    } catch (err) {
+      setDataNotice({ kind: 'error', text: err instanceof Error && err.message ? err.message : 'Could not create the backup. Nothing was exported.' })
+    } finally {
+      setDataBusy(null)
     }
-    // Read current theme colors from CSS variables
-    const root = document.documentElement
-    const style = getComputedStyle(root)
-    const bgColor = style.getPropertyValue('--vanilla').trim() || '#FFFDD0'
-    const textColor = style.getPropertyValue('--text').trim() || '#4A3F4A'
-    const borderColor = style.getPropertyValue('--border').trim() || '#E2D9CE'
-    const mutedColor = style.getPropertyValue('--muted').trim() || '#9A8A9A'
+  }
 
-    const renderContent = (text: string) =>
-      text
-        .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-        .replace(/\*(.+?)\*/g, '<em>$1</em>')
-        .replace(/__(.+?)__/g, '<u>$1</u>')
-        .replace(/^> (.+)$/gm, '<blockquote style="border-left:3px solid #8AB49A;padding-left:12px;color:#9A8A9A;font-style:italic;margin:6px 0">$1</blockquote>')
-        .replace(/^---$/gm, '<hr style="border:none;border-top:1px solid #E2D9CE;margin:12px 0">')
-        .replace(/\n/g, '<br>')
-
-    const entryRows = entries.map(e => {
-      const d = new Date(e.createdAt)
-      const dot = e.mood ? moodColors[e.mood] ?? '#E2D9CE' : '#E2D9CE'
-      const mood = e.mood ? e.mood.charAt(0).toUpperCase() + e.mood.slice(1) : ''
-      const dateStr = d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })
-      const timeStr = d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })
-      const subject = e.subject ? '<div class="subject">' + e.subject + '</div>' : ''
-      const content = renderContent(e.content)
-      return (
-        '<div class="entry">' +
-        '<div class="meta"><span class="dot" style="background:' + dot + '"></span>' + dateStr + ' &middot; ' + timeStr + (mood ? ' &middot; ' + mood : '') + '</div>' +
-        subject +
-        '<div class="body">' + content + '</div>' +
-        '<div class="words">' + e.wordCount + ' words</div>' +
-        '</div>'
+  const handleExportMarkdown = async () => {
+    if (dataBusy) return
+    setDataBusy('markdown')
+    setDataNotice(null)
+    try {
+      const currentEntries = useStore.getState().entries
+      const markdown = await buildMarkdownExport(currentEntries)
+      triggerDownload(
+        new Blob([markdown], { type: 'text/markdown;charset=utf-8' }),
+        `remember-me-journal-${new Date().toISOString().slice(0, 10)}.md`,
       )
-    }).join('')
-
-    const exportDate = new Date().toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })
-    const html = '<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Remember Me</title>' +
-      '<link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,500;9..144,600&family=Manrope:wght@400;500;600;700&display=swap" rel="stylesheet">' +
-      '<style>' +
-      '* { margin:0; padding:0; box-sizing:border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; color-adjust: exact !important; }' +
-      'body { font-family: Manrope, sans-serif; background: ' + bgColor + '; color: ' + textColor + '; padding: 48px; max-width: 680px; margin: 0 auto; }' +
-      '.cover { text-align:center; padding: 60px 0 48px; border-bottom: 1px solid ' + borderColor + '; margin-bottom: 48px; }' +
-      '.cover h1 { font-family: Fraunces, Georgia, serif; font-size: 36px; font-weight: 600; letter-spacing: -0.02em; margin-bottom: 8px; color: ' + textColor + '; }' +
-      '.cover p { font-size: 12px; letter-spacing: 0.03em; color: ' + mutedColor + '; font-family: Manrope, sans-serif; }' +
-      '.entry { margin-bottom: 48px; padding-bottom: 48px; border-bottom: 1px solid ' + borderColor + '; page-break-inside: avoid; }' +
-      '.entry:last-child { border-bottom: none; }' +
-      '.meta { font-family: Manrope, sans-serif; font-size: 10px; font-weight: 700; color: ' + mutedColor + '; text-transform: uppercase; letter-spacing: 0.12em; margin-bottom: 8px; display: flex; align-items: center; gap: 8px; }' +
-      '.dot { width: 8px; height: 8px; border-radius: 50% 50% 0 50%; display: inline-block; flex-shrink: 0; }' +
-      '.subject { font-family: Fraunces, Georgia, serif; font-size: 23px; font-weight: 600; letter-spacing: -0.01em; margin-bottom: 12px; line-height: 1.3; color: ' + textColor + '; }' +
-      '.body { font-family: Fraunces, Georgia, serif; font-size: 16px; line-height: 1.85; color: ' + textColor + '; }' +
-      '.words { font-family: Manrope, sans-serif; font-size: 10px; font-weight: 600; color: ' + mutedColor + '; margin-top: 10px; }' +
-      '@media print { body { background: ' + bgColor + ' !important; -webkit-print-color-adjust: exact; print-color-adjust: exact; } }' +
-      '</style></head><body>' +
-      '<div class="cover"><h1>Remember Me ✿</h1><p>Exported ' + exportDate + '</p><p style="margin-top:4px">' + entries.length + ' entries</p></div>' +
-      entryRows +
-      '</body></html>'
-
-    const win = window.open('', '_blank')
-    if (!win) return
-    win.document.write(html)
-    win.document.close()
-    setTimeout(() => win.print(), 800)
+      const photoCount = currentEntries.reduce((n, e) => n + normalizeAttachments(e.attachments).length, 0)
+      setDataNotice({
+        kind: 'ok',
+        text: photoCount > 0
+          ? `Markdown downloaded with ${photoCount} ${photoCount === 1 ? 'photo' : 'photos'} embedded.`
+          : 'Markdown export downloaded.',
+      })
+    } catch (err) {
+      setDataNotice({ kind: 'error', text: err instanceof Error && err.message ? err.message : 'Could not create the Markdown export. Nothing was exported.' })
+    } finally {
+      setDataBusy(null)
+    }
   }
 
-  const handleImport = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0]; if (!file) return
-    const reader = new FileReader()
-    reader.onload = ev => {
-      try {
-        const parsed = JSON.parse(ev.target?.result as string) as unknown
-        const raw: unknown = Array.isArray(parsed)
-          ? parsed
-          : (parsed && typeof parsed === 'object' ? (parsed as { entries?: unknown }).entries : null)
-        if (!Array.isArray(raw)) throw new Error()
-        const valid = raw.filter((e): e is Record<string, unknown> =>
-          !!e && typeof e === 'object' &&
-          typeof (e as Record<string, unknown>).id === 'string' &&
-          typeof (e as Record<string, unknown>).content === 'string' &&
-          typeof (e as Record<string, unknown>).createdAt === 'string'
-        )
-        if (valid.length === 0 && raw.length > 0) {
-          alert('File format not recognized.')
-          return
-        }
-        const current = useStore.getState()
-        const signedIn = current.isAuthenticated && !!current.user && current.activeScope === current.user.id
-        // Imported entries belong to whoever is importing them right now, so a
-        // backup from another account can never be pushed under its old owner.
-        const ownerId = signedIn ? current.user!.id : 'local'
-        const existingIds = new Set(current.entries.map(e => e.id))
-        const newEntries: JournalEntry[] = []
-        for (const e of valid) {
-          const id = e.id as string
-          if (existingIds.has(id)) continue
-          existingIds.add(id)
-          const content = e.content as string
-          const createdAt = e.createdAt as string
-          newEntries.push({
-            id,
-            userId: ownerId,
-            subject: typeof e.subject === 'string' ? e.subject : '',
-            content,
-            mood: (typeof e.mood === 'string' ? e.mood : null) as MoodKey | null,
-            tags: Array.isArray(e.tags) ? e.tags.filter((t): t is string => typeof t === 'string') : [],
-            aiNudge: typeof e.aiNudge === 'string' ? e.aiNudge : null,
-            timeCapsuleDate: typeof e.timeCapsuleDate === 'string' ? e.timeCapsuleDate : null,
-            timeCapsuleDelivered: e.timeCapsuleDelivered === true,
-            isFavorite: e.isFavorite === true,
-            collectionId: typeof e.collectionId === 'string' ? e.collectionId : null,
-            wordCount: typeof e.wordCount === 'number' && Number.isFinite(e.wordCount) ? e.wordCount : countWords(content),
-            createdAt,
-            updatedAt: typeof e.updatedAt === 'string' ? e.updatedAt : createdAt,
-          })
-        }
-        if (newEntries.length === 0) {
-          alert(`No new entries to import (${valid.length} already in this journal).`)
-          return
-        }
-        const importedIds = new Set(newEntries.map(e => e.id))
-        useStore.setState(s => {
-          const tombstones = { ...s.tombstones }
-          for (const id of importedIds) delete tombstones[id]
-          return {
-            entries: [...newEntries, ...s.entries].sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()),
-            tombstones,
-          }
-        })
-        if (signedIn) requestSyncNow('import')
-        alert(`Imported ${newEntries.length} new entries!`)
-      } catch { alert('Couldn\'t read that file.') }
+  const handleExportPDF = async () => {
+    if (dataBusy) return
+    setDataNotice(null)
+    const currentEntries = useStore.getState().entries
+    const photoPaths = [...new Set(currentEntries.flatMap(e => normalizeAttachments(e.attachments).map(a => a.path)))]
+
+    // Open the print window during the click so pop-up blockers allow it; it is
+    // filled in once short-lived links for the private photos are signed.
+    const win = window.open('', '_blank')
+    if (!win) {
+      setDataNotice({ kind: 'error', text: 'Allow pop-ups for this site to export a PDF.' })
+      return
     }
-    reader.readAsText(file); e.target.value = ''
+    if (photoPaths.length > 0) {
+      try {
+        win.document.write('<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Remember Me</title></head><body style="font-family: sans-serif; padding: 40px; color: #736A5F;">Preparing your PDF…</body></html>')
+        win.document.close()
+      } catch { /* the window may already have been closed */ }
+    }
+
+    setDataBusy('pdf')
+    try {
+      const signedUrls = new Map<string, string>()
+      if (photoPaths.length > 0) {
+        const urls = await requestAttachmentUrls(photoPaths, { force: false })
+        for (const path of photoPaths) {
+          const url = urls.get(path) ?? null
+          if (!url) throw new Error('Could not prepare your photos for the PDF. Nothing was exported. Check your connection and try again.')
+          signedUrls.set(path, url)
+        }
+      }
+      const rootStyle = getComputedStyle(document.documentElement)
+      const html = buildPdfHtml(currentEntries, signedUrls, {
+        bgColor: rootStyle.getPropertyValue('--vanilla').trim() || '#FFFDD0',
+        textColor: rootStyle.getPropertyValue('--text').trim() || '#4A3F4A',
+        borderColor: rootStyle.getPropertyValue('--border').trim() || '#E2D9CE',
+        mutedColor: rootStyle.getPropertyValue('--muted').trim() || '#9A8A9A',
+      })
+      if (win.closed) {
+        setDataNotice({ kind: 'info', text: 'The print window was closed before the PDF was ready.' })
+        return
+      }
+      win.document.open()
+      win.document.write(html)
+      win.document.close()
+    } catch (err) {
+      try { win.close() } catch { /* ignore */ }
+      setDataNotice({ kind: 'error', text: err instanceof Error && err.message ? err.message : 'Could not prepare the PDF. Nothing was exported.' })
+    } finally {
+      setDataBusy(null)
+    }
+  }
+
+  const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file || dataBusy) return
+    setDataBusy('import')
+    setDataNotice(null)
+    try {
+      const parsed = await parseBackupFile(file)
+      if (parsed.entries.length === 0) {
+        setDataNotice({ kind: 'info', text: 'No entries were found in that backup. Nothing was imported.' })
+        return
+      }
+      // Imported entries belong to whoever is importing them right now, so a
+      // backup from another account can never be pushed under its old owner.
+      // Photos in a ZIP are re-uploaded privately under the importer's folder.
+      const result = await importParsedBackup(parsed)
+      if (result.imported === 0) {
+        setDataNotice({ kind: 'info', text: `No new entries to import (${result.skipped} already in this journal).` })
+        return
+      }
+      let text = `Imported ${result.imported} new ${result.imported === 1 ? 'entry' : 'entries'}`
+        + (result.photos > 0 ? ` with ${result.photos} ${result.photos === 1 ? 'photo' : 'photos'}` : '')
+        + '.'
+      if (result.droppedPhotos > 0) {
+        text += ` This JSON backup doesn't include photo files, so ${result.droppedPhotos} photo ${result.droppedPhotos === 1 ? 'attachment was' : 'attachments were'} skipped.`
+      }
+      if (result.skipped > 0) {
+        text += ` ${result.skipped} ${result.skipped === 1 ? 'entry was' : 'entries were'} already in this journal.`
+      }
+      setDataNotice({ kind: result.droppedPhotos > 0 ? 'info' : 'ok', text })
+    } catch (err) {
+      setDataNotice({
+        kind: 'error',
+        text: err instanceof Error && err.message ? err.message : "Couldn't read that file. Nothing was imported.",
+      })
+    } finally {
+      setDataBusy(null)
+    }
   }
 
   return (
@@ -583,31 +581,43 @@ export function Settings() {
       <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <SectionLabel>Your data</SectionLabel>
         <div className="data-export-grid">
-          <button type="button" className="data-format-card" onClick={handleExportJSON}>
-            <span className="data-format-icon"><BracesIcon size={17} strokeWidth={1.7} /></span>
-            <span className="data-format-name">JSON</span>
-            <span className="data-format-sub">Full backup</span>
+          <button type="button" className="data-format-card" onClick={handleExportBackup}
+            disabled={!!dataBusy} data-testid="export-backup">
+            <span className="data-format-icon"><DownloadIcon size={17} strokeWidth={1.7} /></span>
+            <span className="data-format-name">Backup</span>
+            <span className="data-format-sub">{dataBusy === 'backup' ? 'Preparing…' : 'Entries + photos'}</span>
           </button>
-          <button type="button" className="data-format-card" onClick={handleExportMarkdown}>
+          <button type="button" className="data-format-card" onClick={handleExportMarkdown}
+            disabled={!!dataBusy} data-testid="export-markdown">
             <span className="data-format-icon"><FileTextIcon size={17} strokeWidth={1.7} /></span>
             <span className="data-format-name">Markdown</span>
-            <span className="data-format-sub">Read anywhere</span>
+            <span className="data-format-sub">{dataBusy === 'markdown' ? 'Preparing…' : 'Read anywhere'}</span>
           </button>
-          <button type="button" className="data-format-card" onClick={handleExportPDF}>
+          <button type="button" className="data-format-card" onClick={handleExportPDF}
+            disabled={!!dataBusy} data-testid="export-pdf">
             <span className="data-format-icon"><PagesIcon size={17} strokeWidth={1.7} /></span>
             <span className="data-format-name">PDF</span>
-            <span className="data-format-sub">Print-ready</span>
+            <span className="data-format-sub">{dataBusy === 'pdf' ? 'Preparing…' : 'Print-ready'}</span>
           </button>
         </div>
-        <button type="button" className="data-import-row" onClick={() => fileInputRef.current?.click()}>
+        <button type="button" className="data-import-row" onClick={() => fileInputRef.current?.click()}
+          disabled={!!dataBusy} data-testid="import-backup">
           <span className="data-import-icon"><UploadIcon size={15} strokeWidth={1.8} /></span>
           <span className="data-import-copy">
             <strong>Import a backup</strong>
-            <small>Merge from a JSON export</small>
+            <small>{dataBusy === 'import' ? 'Importing…' : 'Merge from a .zip or .json backup'}</small>
           </span>
-          <span className="data-import-cta">Choose file</span>
+          <span className="data-import-cta">{dataBusy === 'import' ? 'Working…' : 'Choose file'}</span>
         </button>
-        <input ref={fileInputRef} type="file" accept=".json" style={{ display: 'none' }} onChange={handleImport} />
+        <input ref={fileInputRef} type="file" accept=".zip,.json,application/zip,application/json" style={{ display: 'none' }}
+          data-testid="import-file-input" onChange={handleImport} />
+        {dataNotice && (
+          <p className={`data-notice is-${dataNotice.kind}`}
+            role={dataNotice.kind === 'error' ? 'alert' : 'status'}
+            data-testid="data-notice">
+            {dataNotice.text}
+          </p>
+        )}
       </div>
 
       <HelpGuide />

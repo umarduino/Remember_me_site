@@ -9,6 +9,24 @@ export interface Mood {
   prompt: string
 }
 
+// ─── Picture attachments ──────────────────────────────────────────────────────
+export interface EntryAttachment {
+  id: string
+  /** Private Storage object path: <user-id>/<entry-id>/<attachment-id>.jpg */
+  path: string
+  /** Smaller preview object stored next to the main photo. */
+  thumbPath: string
+  /** Original file name, shown in tooltips and backups. */
+  name: string
+  /** Format of the stored (compressed) photo. */
+  mimeType: string
+  /** Size of the stored main photo in bytes. */
+  size: number
+  width: number
+  height: number
+  createdAt: string
+}
+
 // ─── Journal Entry ────────────────────────────────────────────────────────────
 export interface JournalEntry {
   id: string
@@ -23,6 +41,7 @@ export interface JournalEntry {
   wordCount: number
   isFavorite: boolean
   collectionId: string | null
+  attachments: EntryAttachment[]
   createdAt: string
   updatedAt: string
 }

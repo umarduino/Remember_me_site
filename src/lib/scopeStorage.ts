@@ -1,5 +1,11 @@
 import type { Collection, JournalEntry, StickerKey, ThemeKey, UserProfile } from '@/types'
 import { THEMES } from '@/lib/constants'
+import {
+  attachmentBelongsToOwner,
+  attachmentOwnerFromPath,
+  isSafeStoragePath,
+  normalizeAttachments,
+} from '@/lib/attachmentModel'
 
 export const GUEST_SCOPE = 'guest'
 
@@ -24,6 +30,8 @@ export interface ScopeSnapshot {
   collectionTombstones: Record<string, number>
   pendingCollections: Record<string, Collection>
   pendingPreferences: PreferencesPatch
+  /** Storage object paths (owned by this scope) waiting to be deleted. */
+  pendingMediaDeletes: string[]
 }
 
 const SCOPE_PREFIX = 'rm-v2:scope:'
@@ -58,6 +66,7 @@ export function emptyScope(): ScopeSnapshot {
     collectionTombstones: {},
     pendingCollections: {},
     pendingPreferences: {},
+    pendingMediaDeletes: [],
   }
 }
 
@@ -81,9 +90,14 @@ function asTombstones(value: unknown, now: number): Record<string, number> {
 function normalizeEntry(raw: unknown): JournalEntry | null {
   if (!isRecord(raw)) return null
   if (typeof raw.id !== 'string' || typeof raw.content !== 'string' || typeof raw.createdAt !== 'string') return null
+  const userId = typeof raw.userId === 'string' ? raw.userId : 'local'
+  // Photos live in per-account storage folders. Never keep metadata pointing at
+  // another account's folder (or at photos on a signed-out local entry).
+  const attachments = normalizeAttachments(raw.attachments)
+    .filter(attachment => userId !== 'local' && attachmentBelongsToOwner(attachment, userId))
   return {
     id: raw.id,
-    userId: typeof raw.userId === 'string' ? raw.userId : 'local',
+    userId,
     subject: typeof raw.subject === 'string' ? raw.subject : '',
     content: raw.content,
     mood: (typeof raw.mood === 'string' ? raw.mood : null) as JournalEntry['mood'],
@@ -94,9 +108,22 @@ function normalizeEntry(raw: unknown): JournalEntry | null {
     wordCount: typeof raw.wordCount === 'number' && Number.isFinite(raw.wordCount) ? raw.wordCount : 0,
     isFavorite: raw.isFavorite === true,
     collectionId: typeof raw.collectionId === 'string' ? raw.collectionId : null,
+    attachments,
     createdAt: raw.createdAt,
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : raw.createdAt,
   }
+}
+
+function normalizePendingMediaDeletes(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const raw of value) {
+    if (typeof raw !== 'string' || !isSafeStoragePath(raw) || seen.has(raw)) continue
+    seen.add(raw)
+    result.push(raw)
+  }
+  return result
 }
 
 function normalizeEntries(value: unknown): JournalEntry[] {
@@ -178,6 +205,7 @@ export function normalizeScope(raw: unknown): ScopeSnapshot {
     collectionTombstones: asTombstones(raw.collectionTombstones, now),
     pendingCollections: normalizePendingCollections(raw.pendingCollections),
     pendingPreferences: normalizePendingPreferences(raw.pendingPreferences),
+    pendingMediaDeletes: normalizePendingMediaDeletes(raw.pendingMediaDeletes),
   }
 }
 
@@ -190,7 +218,15 @@ export function loadScope(scope: string): ScopeSnapshot {
   try {
     const raw = localStorage.getItem(scopeStorageKey(scope))
     if (!raw) return emptyScope()
-    return normalizeScope(JSON.parse(raw))
+    const snapshot = normalizeScope(JSON.parse(raw))
+    if (scope !== GUEST_SCOPE) {
+      // Only this account's storage folder may ever be queued for deletion.
+      snapshot.pendingMediaDeletes = snapshot.pendingMediaDeletes
+        .filter(path => attachmentOwnerFromPath(path) === scope)
+    } else {
+      snapshot.pendingMediaDeletes = []
+    }
+    return snapshot
   } catch {
     return emptyScope()
   }

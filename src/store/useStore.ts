@@ -1,11 +1,26 @@
 import { create } from 'zustand'
 import { v4 as uuidv4 } from 'uuid'
-import type { JournalEntry, UserProfile, MoodKey, StickerKey, Collection, ThemeKey } from '@/types'
+import type { EntryAttachment, JournalEntry, UserProfile, MoodKey, StickerKey, Collection, ThemeKey } from '@/types'
 import { countWords, calculateStreak, checkNewStickers, getAllEarnedStickers, extractTags } from '@/lib/utils'
 import { getAiNudge } from '@/lib/ai'
 import { STICKERS, THEMES, THEMES_DARK } from '@/lib/constants'
 import { saveEarnedStickers, savePreferences } from '@/lib/supabase'
 import { requestSyncNow } from '@/lib/syncEvents'
+import {
+  AttachmentError,
+  clearAttachmentUrlCache,
+  removeAttachmentPaths,
+  revokePendingPhoto,
+  revokePendingPhotos,
+  uploadPreparedPhotos,
+  type PendingPhoto,
+} from '@/lib/attachments'
+import {
+  MAX_ATTACHMENTS_PER_ENTRY,
+  attachmentBelongsToOwner,
+  attachmentOwnerFromPath,
+  attachmentPathsOf,
+} from '@/lib/attachmentModel'
 import {
   GUEST_SCOPE,
   type PreferencesPatch,
@@ -41,6 +56,7 @@ interface AppState {
   collectionTombstones: Record<string, number>
   pendingCollections: Record<string, Collection>
   pendingPreferences: PreferencesPatch
+  pendingMediaDeletes: string[]
 
   // Editor
   draftContent: string
@@ -48,6 +64,7 @@ interface AppState {
   draftMood: MoodKey | null
   draftCollectionId: string | null
   draftTimeCapsuleDate: string | null
+  draftPhotos: PendingPhoto[]
   isSaving: boolean
   currentNudge: string | null
   currentTags: string[]
@@ -59,6 +76,10 @@ interface AppState {
   editContent: string
   editSubject: string
   editMood: MoodKey | null
+  editAttachments: EntryAttachment[]
+  editRemovedAttachments: EntryAttachment[]
+  editNewPhotos: PendingPhoto[]
+  isSavingEdit: boolean
 
   // Garden
   selectedGardenMonth: { year: number; month: number }
@@ -87,6 +108,8 @@ interface AppState {
   setDraftMood: (m: MoodKey | null) => void
   setDraftCollection: (id: string | null) => void
   setDraftTimeCapsuleDate: (d: string | null) => void
+  addDraftPhotos: (photos: PendingPhoto[]) => void
+  removeDraftPhoto: (localId: string) => void
   analyzeContent: (content: string, mood: MoodKey | null) => Promise<void>
   saveEntry: () => Promise<JournalEntry | null>
   resetDraft: () => void
@@ -105,7 +128,10 @@ interface AppState {
   setEditContent: (c: string) => void
   setEditSubject: (s: string) => void
   setEditMood: (m: MoodKey | null) => void
-  saveEdit: () => void
+  addEditPhotos: (photos: PendingPhoto[]) => void
+  removeEditNewPhoto: (localId: string) => void
+  removeEditAttachment: (attachmentId: string) => void
+  saveEdit: () => Promise<{ ok: boolean; error?: string }>
   addCollection: (name: string, emoji: string) => void
   deleteCollection: (id: string) => void
   setActiveCollection: (id: string | null) => void
@@ -163,10 +189,13 @@ export const useStore = create<AppState>()((set, get) => ({
   collectionTombstones: initialSnapshot.collectionTombstones,
   pendingCollections: initialSnapshot.pendingCollections,
   pendingPreferences: initialSnapshot.pendingPreferences,
+  pendingMediaDeletes: initialSnapshot.pendingMediaDeletes,
 
   draftContent: '', draftSubject: '', draftMood: null, draftCollectionId: null, draftTimeCapsuleDate: null,
+  draftPhotos: [],
   isSaving: false, currentNudge: null, currentTags: [], isAnalyzing: false, isSyncReady: false,
   editingEntryId: null, editContent: '', editSubject: '', editMood: null,
+  editAttachments: [], editRemovedAttachments: [], editNewPhotos: [], isSavingEdit: false,
   selectedGardenMonth: { year: new Date().getFullYear(), month: new Date().getMonth() },
   activeTab: 'write', searchQuery: '',
   newStickerUnlocked: null, darkMode: initialSnapshot.darkMode, selectedEntryId: null,
@@ -197,6 +226,24 @@ export const useStore = create<AppState>()((set, get) => ({
   setDraftCollection: (draftCollectionId: string | null) => set({ draftCollectionId }),
   setDraftTimeCapsuleDate: (draftTimeCapsuleDate: string | null) => set({ draftTimeCapsuleDate }),
 
+  addDraftPhotos: (photos: PendingPhoto[]) => {
+    if (photos.length === 0) return
+    const current = get().draftPhotos
+    const room = Math.max(0, MAX_ATTACHMENTS_PER_ENTRY - current.length)
+    const accepted = photos.slice(0, room)
+    const rejected = photos.slice(room)
+    if (accepted.length > 0) set({ draftPhotos: [...current, ...accepted] })
+    if (rejected.length > 0) revokePendingPhotos(rejected)
+  },
+
+  removeDraftPhoto: (localId: string) => {
+    const current = get().draftPhotos
+    const photo = current.find(p => p.localId === localId)
+    if (!photo) return
+    set({ draftPhotos: current.filter(p => p.localId !== localId) })
+    revokePendingPhoto(photo)
+  },
+
   analyzeContent: async (content: string, mood: MoodKey | null) => {
     if (content.length < 20) { set({ currentNudge: null, currentTags: [] }); return }
     set({ isAnalyzing: true })
@@ -211,32 +258,60 @@ export const useStore = create<AppState>()((set, get) => ({
   saveEntry: async () => {
     set({ isSaving: true })
     try {
-      const { draftContent, draftSubject, draftMood, draftCollectionId, draftTimeCapsuleDate, currentTags, currentNudge, entries, earnedStickers, user, isAuthenticated, activeScope } = get()
+      const snapshot = get()
+      const {
+        draftContent, draftSubject, draftMood, draftCollectionId, draftTimeCapsuleDate,
+        currentTags, currentNudge, draftPhotos, user, isAuthenticated, activeScope,
+      } = snapshot
       if (!draftContent.trim()) return null
       const signedIn = isAuthenticated && !!user && activeScope === user.id
+      if (draftPhotos.length > 0) {
+        if (!signedIn || !user) throw new AttachmentError('Sign in to add photos to an entry.')
+        if (draftPhotos.length > MAX_ATTACHMENTS_PER_ENTRY) {
+          throw new AttachmentError(`You can add up to ${MAX_ATTACHMENTS_PER_ENTRY} photos to an entry.`)
+        }
+      }
+
+      const entryId = uuidv4()
+      let attachments: EntryAttachment[] = []
+      if (draftPhotos.length > 0) {
+        attachments = await uploadPreparedPhotos(user!.id, entryId, draftPhotos)
+      }
+
+      // The account may change (or the user may sign out) while photos upload.
+      // Never write an entry or photo metadata into a different scope.
+      const after = get()
+      if (signedIn && (after.activeScope !== user!.id || !after.isAuthenticated || after.user?.id !== user!.id)) {
+        if (attachments.length > 0) await removeAttachmentPaths(attachments.flatMap(attachmentPathsOf))
+        return null
+      }
+
+      const nowIso = new Date().toISOString()
       const newEntry: JournalEntry = {
-        id: uuidv4(), userId: signedIn ? user!.id : 'local',
+        id: entryId, userId: signedIn ? user!.id : 'local',
         subject: draftSubject, content: draftContent, mood: draftMood,
         tags: currentTags, aiNudge: currentNudge,
         timeCapsuleDate: draftTimeCapsuleDate, timeCapsuleDelivered: false,
         isFavorite: false, collectionId: draftCollectionId,
+        attachments: signedIn ? attachments.filter(a => attachmentBelongsToOwner(a, user!.id)) : [],
         wordCount: countWords(draftContent),
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
+        createdAt: nowIso,
+        updatedAt: nowIso,
       }
-      const updatedEntries = [newEntry, ...entries]
+      const updatedEntries = [newEntry, ...after.entries]
       set({ entries: updatedEntries })
 
       const streak = calculateStreak(updatedEntries.map(e => e.createdAt))
       const usedMoods = new Set(updatedEntries.map(e => e.mood).filter(Boolean) as MoodKey[])
       const allTags = updatedEntries.flatMap(e => e.tags)
+      const latest = get()
       const newlyUnlocked = checkNewStickers(
         updatedEntries.length, streak, usedMoods, allTags,
         new Date().getHours(), newEntry.wordCount,
-        earnedStickers, !!draftTimeCapsuleDate
+        latest.earnedStickers, !!draftTimeCapsuleDate
       )
       if (newlyUnlocked.length > 0) {
-        const nextStickers = [...new Set([...earnedStickers, ...newlyUnlocked])]
+        const nextStickers = [...new Set([...latest.earnedStickers, ...newlyUnlocked])]
         set({
           earnedStickers: nextStickers,
           newStickerUnlocked: newlyUnlocked[0],
@@ -250,7 +325,11 @@ export const useStore = create<AppState>()((set, get) => ({
     } finally { set({ isSaving: false }) }
   },
 
-  resetDraft: () => set({ draftContent: '', draftSubject: '', draftMood: null, draftCollectionId: null, draftTimeCapsuleDate: null, currentNudge: null, currentTags: [], isAnalyzing: false }),
+  resetDraft: () => {
+    const photos = get().draftPhotos
+    set({ draftContent: '', draftSubject: '', draftMood: null, draftCollectionId: null, draftTimeCapsuleDate: null, draftPhotos: [], currentNudge: null, currentTags: [], isAnalyzing: false })
+    revokePendingPhotos(photos)
+  },
   setGardenMonth: (year: number, month: number) => set({ selectedGardenMonth: { year, month } }),
   setActiveTab: (activeTab: AppState['activeTab']) => set({ activeTab }),
   setSearchQuery: (searchQuery: string) => set({ searchQuery }),
@@ -307,22 +386,132 @@ export const useStore = create<AppState>()((set, get) => ({
   },
 
   startEditing: (id: string) => {
-    const entry = get().entries.find((e: JournalEntry) => e.id === id)
+    const s = get()
+    const entry = s.entries.find((e: JournalEntry) => e.id === id)
     if (!entry) return
-    set({ editingEntryId: id, editContent: entry.content, editSubject: entry.subject ?? '', editMood: entry.mood })
+    const stalePhotos = s.editNewPhotos
+    set({
+      editingEntryId: id, editContent: entry.content, editSubject: entry.subject ?? '', editMood: entry.mood,
+      editAttachments: [...(entry.attachments ?? [])],
+      editRemovedAttachments: [],
+      editNewPhotos: [],
+    })
+    if (stalePhotos.length > 0) revokePendingPhotos(stalePhotos)
   },
-  cancelEditing: () => set({ editingEntryId: null, editContent: '', editSubject: '', editMood: null }),
+  cancelEditing: () => {
+    const photos = get().editNewPhotos
+    set({
+      editingEntryId: null, editContent: '', editSubject: '', editMood: null,
+      editAttachments: [], editRemovedAttachments: [], editNewPhotos: [],
+    })
+    if (photos.length > 0) revokePendingPhotos(photos)
+  },
   setEditContent: (editContent: string) => set({ editContent }),
   setEditSubject: (editSubject: string) => set({ editSubject }),
   setEditMood: (editMood: MoodKey | null) => set({ editMood }),
-  saveEdit: () => {
-    const { editingEntryId, editContent, editSubject, editMood } = get()
-    if (!editingEntryId || !editContent.trim()) return
-    get().updateEntry(editingEntryId, {
-      subject: editSubject, content: editContent, mood: editMood,
-      wordCount: countWords(editContent), tags: extractTags(editContent),
+
+  addEditPhotos: (photos: PendingPhoto[]) => {
+    if (photos.length === 0) return
+    const s = get()
+    if (!s.editingEntryId) { revokePendingPhotos(photos); return }
+    const room = Math.max(0, MAX_ATTACHMENTS_PER_ENTRY - s.editAttachments.length - s.editNewPhotos.length)
+    const accepted = photos.slice(0, room)
+    const rejected = photos.slice(room)
+    if (accepted.length > 0) set({ editNewPhotos: [...s.editNewPhotos, ...accepted] })
+    if (rejected.length > 0) revokePendingPhotos(rejected)
+  },
+
+  removeEditNewPhoto: (localId: string) => {
+    const s = get()
+    const photo = s.editNewPhotos.find(p => p.localId === localId)
+    if (!photo) return
+    set({ editNewPhotos: s.editNewPhotos.filter(p => p.localId !== localId) })
+    revokePendingPhoto(photo)
+  },
+
+  removeEditAttachment: (attachmentId: string) => {
+    const s = get()
+    const target = s.editAttachments.find(a => a.id === attachmentId)
+    if (!target) return
+    set({
+      editAttachments: s.editAttachments.filter(a => a.id !== attachmentId),
+      editRemovedAttachments: [...s.editRemovedAttachments, target],
     })
-    set({ editingEntryId: null, editContent: '', editSubject: '', editMood: null })
+  },
+
+  saveEdit: async () => {
+    const s = get()
+    const entry = s.entries.find((e: JournalEntry) => e.id === s.editingEntryId)
+    if (!entry || !s.editContent.trim() || s.isSavingEdit) return { ok: false }
+    const signedIn = s.isAuthenticated && !!s.user && s.activeScope === s.user.id
+    const ownerId = signedIn ? s.user!.id : null
+    const newPhotos = s.editNewPhotos
+    const keptExisting = signedIn
+      ? s.editAttachments.filter(a => attachmentBelongsToOwner(a, ownerId!))
+      : s.editAttachments
+    if (keptExisting.length + newPhotos.length > MAX_ATTACHMENTS_PER_ENTRY) {
+      return { ok: false, error: `You can add up to ${MAX_ATTACHMENTS_PER_ENTRY} photos to an entry.` }
+    }
+    if (newPhotos.length > 0 && (!signedIn || !ownerId)) {
+      return { ok: false, error: 'Sign in to add photos to an entry.' }
+    }
+
+    const startScope = s.activeScope
+    const startUserId = s.user?.id ?? null
+    set({ isSavingEdit: true })
+    let uploaded: EntryAttachment[] = []
+    let committed = false
+    try {
+      if (newPhotos.length > 0) {
+        uploaded = await uploadPreparedPhotos(ownerId!, entry.id, newPhotos)
+      }
+      const now = get()
+      const sameSession = now.editingEntryId === entry.id
+        && now.activeScope === startScope
+        && (now.user?.id ?? null) === startUserId
+        && now.isAuthenticated === s.isAuthenticated
+      if (!sameSession) return { ok: false }
+      if (!now.editContent.trim()) return { ok: false, error: 'Write something before saving.' }
+      // If the entry was deleted while photos were uploading, do not resurrect
+      // it; the finally block removes the freshly uploaded objects.
+      if (!now.entries.some(e => e.id === entry.id)) return { ok: false }
+
+      const kept = signedIn ? now.editAttachments.filter(a => attachmentBelongsToOwner(a, ownerId!)) : now.editAttachments
+      const removed = signedIn ? now.editRemovedAttachments.filter(a => attachmentBelongsToOwner(a, ownerId!)) : now.editRemovedAttachments
+      const attachments = [...kept, ...uploaded]
+
+      now.updateEntry(entry.id, {
+        subject: now.editSubject, content: now.editContent, mood: now.editMood,
+        wordCount: countWords(now.editContent), tags: extractTags(now.editContent),
+        attachments,
+      })
+      committed = true
+
+      const removedPaths = signedIn && ownerId ? removed.flatMap(attachmentPathsOf) : []
+      const latest = get()
+      set({
+        editingEntryId: null, editContent: '', editSubject: '', editMood: null,
+        editAttachments: [], editRemovedAttachments: [], editNewPhotos: [],
+        ...(removedPaths.length > 0
+          ? { pendingMediaDeletes: [...new Set([...latest.pendingMediaDeletes, ...removedPaths])] }
+          : {}),
+      })
+      revokePendingPhotos(newPhotos)
+      // A full sync pushes the updated metadata first, then removes the
+      // queued photo files, so another device never points at deleted objects.
+      if (removedPaths.length > 0) requestSyncNow('edit-media')
+      return { ok: true }
+    } catch (err) {
+      if (err instanceof AttachmentError) return { ok: false, error: err.message }
+      console.warn('[attachments] save edit failed:', err)
+      return { ok: false, error: 'Could not save your changes. Please try again.' }
+    } finally {
+      if (!committed && uploaded.length > 0) {
+        // Edit was closed, cancelled, or failed after upload: remove new objects.
+        await removeAttachmentPaths(uploaded.flatMap(attachmentPathsOf))
+      }
+      set({ isSavingEdit: false })
+    }
   },
 
   addCollection: (name: string, emoji: string) => {
@@ -487,6 +676,7 @@ function snapshotFromState(s: AppState): ScopeSnapshot {
     collectionTombstones: s.collectionTombstones,
     pendingCollections: s.pendingCollections,
     pendingPreferences: s.pendingPreferences,
+    pendingMediaDeletes: s.pendingMediaDeletes,
   }
 }
 
@@ -503,6 +693,7 @@ function persistedStateChanged(a: AppState, b: AppState): boolean {
     || a.collectionTombstones !== b.collectionTombstones
     || a.pendingCollections !== b.pendingCollections
     || a.pendingPreferences !== b.pendingPreferences
+    || a.pendingMediaDeletes !== b.pendingMediaDeletes
 }
 
 applyThemeToDocument(initialSnapshot.theme, initialSnapshot.darkMode)
@@ -520,6 +711,8 @@ useStore.subscribe((state, prev) => {
  */
 export function switchToScope(scope: string): ScopeSnapshot {
   const snapshot = loadScope(scope)
+  const previous = useStore.getState()
+  clearAttachmentUrlCache()
   switchingScope = true
   try {
     useStore.setState({
@@ -537,6 +730,7 @@ export function switchToScope(scope: string): ScopeSnapshot {
       collectionTombstones: snapshot.collectionTombstones,
       pendingCollections: snapshot.pendingCollections,
       pendingPreferences: snapshot.pendingPreferences,
+      pendingMediaDeletes: snapshot.pendingMediaDeletes,
       isSyncReady: false,
       syncStatus: 'idle',
       syncError: null,
@@ -546,6 +740,7 @@ export function switchToScope(scope: string): ScopeSnapshot {
       draftMood: null,
       draftCollectionId: null,
       draftTimeCapsuleDate: null,
+      draftPhotos: [],
       isSaving: false,
       currentNudge: null,
       currentTags: [],
@@ -554,6 +749,10 @@ export function switchToScope(scope: string): ScopeSnapshot {
       editContent: '',
       editSubject: '',
       editMood: null,
+      editAttachments: [],
+      editRemovedAttachments: [],
+      editNewPhotos: [],
+      isSavingEdit: false,
       selectedEntryId: null,
       newStickerUnlocked: null,
       searchQuery: '',
@@ -568,8 +767,88 @@ export function switchToScope(scope: string): ScopeSnapshot {
     currentPersistScope = scope
     switchingScope = false
   }
+  revokePendingPhotos(previous.draftPhotos)
+  revokePendingPhotos(previous.editNewPhotos)
   applyThemeToDocument(snapshot.theme, snapshot.darkMode)
   return snapshot
+}
+
+// ─── Photo storage cleanup queue ──────────────────────────────────────────────
+
+/** Queue verified owner-only object paths for deletion after metadata sync. */
+export function queueOwnedMediaDeletes(userId: string, paths: readonly string[]): void {
+  if (!userId) return
+  const clean = [...new Set(paths.filter(path => attachmentOwnerFromPath(path) === userId))]
+  if (clean.length === 0) return
+  useStore.setState(s => {
+    if (s.activeScope !== userId) return s
+    return { pendingMediaDeletes: [...new Set([...s.pendingMediaDeletes, ...clean])] }
+  })
+}
+
+/**
+ * Delete queued photo objects for this account. Call only after the matching
+ * entry metadata has synced (or its remote row was confirmed deleted), so a
+ * remote entry can never be left pointing at deleted files. Any path still
+ * referenced by a live entry is kept (and dropped from the queue).
+ *
+ * `confirmedVersions` maps entry id -> updatedAt that this sync pass confirmed
+ * on the server (pushed or merged). A queued file is removed only when the
+ * entry's current live version matches what the server has, or the entry is
+ * gone with its row deletion already reconciled. This protects against an edit
+ * that lands while a sync pass is in flight.
+ */
+export async function flushPendingMediaDeletes(
+  userId: string,
+  confirmedVersions: ReadonlyMap<string, string>,
+): Promise<void> {
+  if (!userId) return
+  const state = useStore.getState()
+  if (!state.isAuthenticated || !state.user || state.user.id !== userId || state.activeScope !== userId) return
+  const queue = state.pendingMediaDeletes.filter(path => attachmentOwnerFromPath(path) === userId)
+  if (queue.length === 0) return
+
+  const referenced = new Set<string>()
+  const liveById = new Map<string, JournalEntry>()
+  for (const entry of state.entries) {
+    liveById.set(entry.id, entry)
+    for (const attachment of entry.attachments ?? []) {
+      referenced.add(attachment.path)
+      referenced.add(attachment.thumbPath)
+    }
+  }
+  // Paths are `<owner>/<entry>/<file>`. Keep files while the entry's row delete
+  // is still pending, or while the server has not confirmed the live version
+  // that detached them.
+  const tombstonedEntryIds = new Set(Object.keys(state.tombstones))
+  const stillReferenced: string[] = []
+  const toDelete: string[] = []
+  for (const path of queue) {
+    if (referenced.has(path)) {
+      stillReferenced.push(path)
+      continue
+    }
+    const entryId = path.split('/')[1] ?? ''
+    if (tombstonedEntryIds.has(entryId)) continue
+    const live = liveById.get(entryId)
+    if (live && confirmedVersions.get(entryId) !== live.updatedAt) continue
+    toDelete.push(path)
+  }
+
+  const dropQueued = new Set(stillReferenced)
+  if (dropQueued.size > 0) {
+    useStore.setState(s => s.activeScope === userId
+      ? { pendingMediaDeletes: s.pendingMediaDeletes.filter(path => !dropQueued.has(path)) }
+      : s)
+  }
+  if (toDelete.length === 0) return
+
+  const failed = new Set(await removeAttachmentPaths(toDelete))
+  const removed = new Set(toDelete.filter(path => !failed.has(path)))
+  if (removed.size === 0) return
+  useStore.setState(s => s.activeScope === userId
+    ? { pendingMediaDeletes: s.pendingMediaDeletes.filter(path => !removed.has(path)) }
+    : s)
 }
 
 /** Move guest-authored notebook/entries into the just-signed-in account. */

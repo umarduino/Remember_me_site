@@ -4,7 +4,10 @@ import { useStore } from '@/store/useStore'
 import { useDeleteEntry } from '@/hooks/useSupabaseSync'
 import { MOOD_MAP, MOODS } from '@/lib/constants'
 import { countWords } from '@/lib/utils'
-import { ClockIcon, HeartIcon, HourglassIcon, PencilIcon } from './Icons'
+import { ClockIcon, HeartIcon, HourglassIcon, PencilIcon, PhotoIcon } from './Icons'
+import { AttachmentGallery, AttachmentImage, PendingPhotoTiles } from './Attachments'
+import { MAX_ATTACHMENTS_PER_ENTRY } from '@/lib/attachmentModel'
+import { preparePhotoSelection, revokePendingPhotos } from '@/lib/attachments'
 import { format } from 'date-fns'
 
 
@@ -77,11 +80,22 @@ export function EntryModal() {
   const {
     entries, selectedEntryId, setSelectedEntry, toggleFavorite,
     editingEntryId, editContent, editSubject, editMood,
-    startEditing, cancelEditing, setEditContent, setEditSubject, setEditMood, saveEdit,
+    editAttachments, editNewPhotos, editRemovedAttachments, isSavingEdit,
+    startEditing, cancelEditing, setEditContent, setEditSubject, setEditMood,
+    removeEditNewPhoto, removeEditAttachment, saveEdit,
     collections,
   } = useStore()
+  const signedIn = useStore(s => !!(s.isAuthenticated && s.user && s.activeScope === s.user.id))
+
+  const editPhotoInputRef = useRef<HTMLInputElement>(null)
+  const [editError, setEditError] = useState<string | null>(null)
+  const [isPreparingEditPhotos, setIsPreparingEditPhotos] = useState(false)
 
   const entry = entries.find(e => e.id === selectedEntryId)
+
+  useEffect(() => {
+    setEditError(null)
+  }, [editingEntryId])
 
   // Mark time capsule as delivered once opened
   useEffect(() => {
@@ -98,6 +112,62 @@ export function EntryModal() {
   const updatedAt = new Date(entry.updatedAt)
   const wasEdited = entry.updatedAt !== entry.createdAt
   const collection = collections.find(c => c.id === entry.collectionId)
+  const capsuleLocked = !!entry.timeCapsuleDate && new Date(entry.timeCapsuleDate) > new Date()
+  const editPhotoCount = editAttachments.length + editNewPhotos.length
+  const editMaxedPhotos = editPhotoCount >= MAX_ATTACHMENTS_PER_ENTRY
+
+  const handleEditPhotoButton = () => {
+    if (isSavingEdit || isPreparingEditPhotos) return
+    if (!signedIn) {
+      setEditError('Sign in to add photos to an entry.')
+      return
+    }
+    if (editMaxedPhotos) {
+      setEditError(`You already have the maximum of ${MAX_ATTACHMENTS_PER_ENTRY} photos for this entry.`)
+      return
+    }
+    setEditError(null)
+    editPhotoInputRef.current?.click()
+  }
+
+  const handleEditPhotoFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    // Copy the files before clearing the input; resetting the input empties its live FileList.
+    const files = e.target.files ? Array.from(e.target.files) : []
+    e.target.value = ''
+    if (files.length === 0) return
+    const before = useStore.getState()
+    const ownerId = before.isAuthenticated && before.user && before.activeScope === before.user.id ? before.user.id : null
+    const editingId = before.editingEntryId
+    if (!ownerId || !editingId) return
+    const room = MAX_ATTACHMENTS_PER_ENTRY - before.editAttachments.length - before.editNewPhotos.length
+    if (room <= 0) {
+      setEditError(`You already have the maximum of ${MAX_ATTACHMENTS_PER_ENTRY} photos for this entry.`)
+      return
+    }
+    setEditError(null)
+    setIsPreparingEditPhotos(true)
+    try {
+      const { photos, errors } = await preparePhotoSelection(files, room)
+      const after = useStore.getState()
+      const sameSession = after.isAuthenticated && after.user?.id === ownerId
+        && after.activeScope === ownerId && after.editingEntryId === editingId
+      if (!sameSession) {
+        revokePendingPhotos(photos)
+        return
+      }
+      if (photos.length > 0) after.addEditPhotos(photos)
+      if (errors.length > 0) setEditError(errors[0])
+    } finally {
+      setIsPreparingEditPhotos(false)
+    }
+  }
+
+  const handleSaveEdit = async () => {
+    if (isSavingEdit || isPreparingEditPhotos) return
+    setEditError(null)
+    const result = await saveEdit()
+    if (!result.ok && result.error) setEditError(result.error)
+  }
 
   return (
     <div className="entry-overlay" style={{ alignItems: isFullscreen ? 'flex-start' : 'flex-end' }} onClick={e => { if (e.target === e.currentTarget) { cancelEditing(); setSelectedEntry(null) } }}>
@@ -174,10 +244,63 @@ export function EntryModal() {
               onFocus={e => e.currentTarget.style.borderColor = 'var(--sage)'}
               onBlur={e => e.currentTarget.style.borderColor = 'var(--border)'} />
             <textarea value={editContent} onChange={e => setEditContent(e.target.value)}
-              className="journal-textarea" style={{ minHeight: 140, resize: 'vertical' }} autoFocus />
+              className="journal-textarea" style={{ minHeight: 120, resize: 'vertical' }} autoFocus />
+            {(signedIn || editAttachments.length > 0 || editNewPhotos.length > 0) && (
+              <div className="edit-photos" data-testid="edit-photos">
+                <div className="edit-photos-head">
+                  <span className="edit-photos-title"><PhotoIcon size={13} strokeWidth={1.8} /> Photos</span>
+                  {signedIn && (
+                    <button type="button" className="glass-chip chip-sm photo-chip" onClick={handleEditPhotoButton}
+                      disabled={isSavingEdit || isPreparingEditPhotos}
+                      data-testid="edit-add-photos-button">
+                      <PhotoIcon size={12} strokeWidth={1.8} />
+                      <span>{isPreparingEditPhotos ? 'Preparing…' : `Add photos (${editPhotoCount}/${MAX_ATTACHMENTS_PER_ENTRY})`}</span>
+                    </button>
+                  )}
+                </div>
+                {!signedIn && (
+                  <p className="photo-footnote">Sign in to add or manage photos.</p>
+                )}
+                {editAttachments.length > 0 && !capsuleLocked && (
+                  <div className="photo-grid" data-testid="edit-existing-photos">
+                    {editAttachments.map((att, i) => (
+                      <div className="photo-tile" key={att.id}>
+                        <AttachmentImage path={att.thumbPath} alt={`Photo ${i + 1}: ${att.name}`} />
+                        <button type="button" className="photo-remove"
+                          aria-label={`Remove ${att.name} from this entry`}
+                          disabled={isSavingEdit}
+                          onClick={() => { setEditError(null); removeEditAttachment(att.id) }}>
+                          ×
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                {capsuleLocked && editAttachments.length > 0 && (
+                  <p className="photo-footnote">Photos stay hidden until this time capsule unlocks.</p>
+                )}
+                <PendingPhotoTiles photos={editNewPhotos}
+                  onRemove={(id) => { setEditError(null); removeEditNewPhoto(id) }}
+                  disabled={isSavingEdit} testId="edit-new-photos" />
+                {editNewPhotos.length > 0 && (
+                  <p className="photo-footnote">New photos upload when you save.</p>
+                )}
+                {editRemovedAttachments.length > 0 && (
+                  <p className="photo-footnote">
+                    {editRemovedAttachments.length} photo{editRemovedAttachments.length === 1 ? '' : 's'} will be removed when you save.
+                  </p>
+                )}
+                <input ref={editPhotoInputRef} type="file" accept="image/*" multiple
+                  style={{ display: 'none' }} tabIndex={-1} aria-hidden="true"
+                  data-testid="edit-photo-input" onChange={handleEditPhotoFiles} />
+              </div>
+            )}
+            {editError && <p className="photo-error" role="alert" data-testid="edit-photo-error">{editError}</p>}
             <div style={{ display: 'flex', gap: 8 }}>
-              <button onClick={cancelEditing} className="btn-secondary" style={{ flex: 1 }}>Cancel</button>
-              <button onClick={saveEdit} className="btn-primary" style={{ flex: 2 }} disabled={!editContent.trim()}>Save changes</button>
+              <button type="button" onClick={() => { setEditError(null); cancelEditing() }} className="btn-secondary" style={{ flex: 1 }} disabled={isSavingEdit}>Cancel</button>
+              <button type="button" onClick={handleSaveEdit} className="btn-primary" style={{ flex: 2 }} disabled={!editContent.trim() || isSavingEdit || isPreparingEditPhotos}>
+                {isSavingEdit ? (editNewPhotos.length > 0 ? 'Uploading photos…' : 'Saving…') : 'Save changes'}
+              </button>
             </div>
           </div>
         ) : (
@@ -210,6 +333,7 @@ export function EntryModal() {
             <div style={{ fontSize: 14, color: 'var(--text)', wordBreak: 'break-word', marginBottom: 14 }}>
               {renderMarkdown(entry.content)}
             </div>
+            <AttachmentGallery attachments={entry.attachments ?? []} hidden={capsuleLocked} />
             <div style={{ display: 'flex', gap: 8 }}>
               <button onClick={() => startEditing(entry.id)} className="btn-secondary" style={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6 }}>
                 <PencilIcon size={13} strokeWidth={1.8} /> Edit

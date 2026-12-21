@@ -32,16 +32,27 @@ export function useStreak() {
 }
 
 export function useSaveEntry() {
-  const { saveEntry, resetDraft, isSaving, draftContent } = useStore()
+  const { saveEntry, resetDraft, isSaving, draftContent, draftPhotos, isAuthenticated, user, activeScope } = useStore()
   const canSave = draftContent.trim().length > 0 && !isSaving
-  const handleSave = useCallback(async () => {
-    const entry = await saveEntry()
-    if (entry) {
-      resetDraft()
-      haptic('success')
+  const canAttachPhotos = isAuthenticated && !!user && activeScope === user.id
+  const photoCount = draftPhotos.length
+  const handleSave = useCallback(async (): Promise<{ ok: boolean; error?: string }> => {
+    try {
+      const entry = await saveEntry()
+      if (entry) {
+        resetDraft()
+        haptic('success')
+        return { ok: true }
+      }
+      return { ok: false }
+    } catch (err) {
+      const message = err instanceof Error && err.message
+        ? err.message
+        : 'Could not save your entry. Please try again.'
+      return { ok: false, error: message }
     }
   }, [saveEntry, resetDraft])
-  return { handleSave, canSave, isSaving }
+  return { handleSave, canSave, isSaving, photoCount, canAttachPhotos }
 }
 
 export function useLofi() {

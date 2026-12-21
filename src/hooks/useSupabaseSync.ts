@@ -1,11 +1,13 @@
 import { useCallback, useEffect } from 'react'
-import { useStore, switchToScope, claimGuestIntoAccount, applyThemeToDocument } from '@/store/useStore'
+import { useStore, switchToScope, claimGuestIntoAccount, applyThemeToDocument, flushPendingMediaDeletes, queueOwnedMediaDeletes } from '@/store/useStore'
 import {
   supabase, isSupabaseConfigured,
   fetchEntries, upsertEntry, deleteEntryRemote,
   fetchProfile, upsertProfile, fetchCollections, upsertCollection, deleteCollectionRemote,
   savePreferences, saveEarnedStickers, dbRowToEntry,
 } from '@/lib/supabase'
+import { deleteEntryAttachmentFolder } from '@/lib/attachments'
+import { entryAttachmentPaths } from '@/lib/attachmentModel'
 import { GUEST_SCOPE, pruneTombstones, type PreferencesPatch } from '@/lib/scopeStorage'
 import { setSyncTrigger, requestSyncNow } from '@/lib/syncEvents'
 import { THEMES } from '@/lib/constants'
@@ -16,6 +18,10 @@ type SbUser = { id: string; email?: string; created_at?: string; user_metadata?:
 
 // `id-updatedAt` keys known to be safely synced in this account session.
 const syncedKeysRef = { current: new Set<string>() }
+// Keys whose direct push just failed. Full sync owns their retries (manual
+// "Try sync now" or the scheduled retry) so re-renders from a sync pass cannot
+// retrigger the push effect in a tight failure loop.
+const failedPushKeysRef = { current: new Set<string>() }
 
 function keyOf(entry: { id: string; updatedAt: string }): string {
   return `${entry.id}-${entry.updatedAt}`
@@ -164,6 +170,7 @@ export function useSupabaseSync() {
         try { void sb.removeChannel(old) } catch {}
       }
       syncedKeysRef.current = new Set()
+      failedPushKeysRef.current.clear()
       remoteDeletedIds.clear()
       currentUserId = null
       activeSbUser = null
@@ -197,6 +204,9 @@ export function useSupabaseSync() {
         await deleteEntryRemote(id, userId)
         if (!alive(gen, userId)) return false
         remoteById.delete(id)
+        // The row is gone, so its private photo folder can be removed. Any
+        // failure here leaves harmless orphans at worst; the entry stays deleted.
+        await deleteEntryAttachmentFolder(userId, id)
         return true
       } catch (err) {
         noteError(err, 'deleteEntryRemote')
@@ -207,8 +217,12 @@ export function useSupabaseSync() {
     const syncUser = async (gen: number, userId: string, sbUser: SbUser): Promise<{ hadErrors: boolean; error?: string }> => {
       let hadErrors = false
       let firstError: string | undefined
+      let entryMutationFailed = false
+      // Entry id -> updatedAt confirmed on the server during this sync pass.
+      const confirmedEntryVersions = new Map<string, string>()
       const noteError = (err: unknown, context: string) => {
         hadErrors = true
+        if (context === 'deleteEntryRemote' || context === 'upsertEntry') entryMutationFailed = true
         if (!firstError) firstError = errorMessage(err)
         console.warn(`[sync] ${context} failed:`, err)
       }
@@ -304,6 +318,8 @@ export function useSupabaseSync() {
             await upsertEntry(owned)
             if (!alive(gen, userId)) return { hadErrors }
             syncedKeysRef.current.add(keyOf(owned))
+            failedPushKeysRef.current.delete(keyOf(owned))
+            confirmedEntryVersions.set(owned.id, owned.updatedAt)
           } catch (err) {
             noteError(err, 'upsertEntry')
           }
@@ -347,9 +363,25 @@ export function useSupabaseSync() {
         if (!local || remote.updatedAt >= local.updatedAt) {
           mergedMap.set(id, remote)
           syncedKeysRef.current.add(keyOf(remote))
+          confirmedEntryVersions.set(remote.id, remote.updatedAt)
         }
       }
       useStore.setState({ entries: sortEntries([...mergedMap.values()]), tombstones: liveTombstones })
+
+      // 5b. Remove photo files that were detached from entries only once this
+      //     sync has confirmed every entry push and tombstone delete succeeded,
+      //     and the server holds the current version of the entry that detached
+      //     them. If anything failed or is still in flight, keep them queued for
+      //     the next sync so a remote entry is never left referencing deleted
+      //     objects.
+      if (!entryMutationFailed && alive(gen, userId)) {
+        try {
+          await flushPendingMediaDeletes(userId, confirmedEntryVersions)
+        } catch (err) {
+          console.warn('[sync] media cleanup failed (kept for retry):', err)
+        }
+      }
+      if (!alive(gen, userId)) return { hadErrors }
 
       // 6. Reconcile notebooks. Remote collection tombstones first, then queue
       //    uploads; pending entries stay local/pending until the server confirms.
@@ -676,6 +708,7 @@ export function useSupabaseSync() {
         try { void sb.removeChannel(old) } catch {}
       }
       syncedKeysRef.current = new Set()
+      failedPushKeysRef.current.clear()
     }
   }, [])
 
@@ -692,11 +725,12 @@ export function useSupabaseSync() {
       if (tombstones[entry.id]) continue
       if (foreignEntry(entry, userId)) continue
       const key = keyOf(entry)
-      if (synced.has(key)) continue
+      if (synced.has(key) || failedPushKeysRef.current.has(key)) continue
       synced.add(key)
       const owned: JournalEntry = entry.userId === userId ? entry : { ...entry, userId }
       upsertEntry(owned)
         .then(() => {
+          failedPushKeysRef.current.delete(key)
           const current = useStore.getState()
           if (current.activeScope !== userId) return
           if (current.tombstones[entry.id] || !current.entries.some(e => e.id === entry.id)) {
@@ -722,6 +756,8 @@ export function useSupabaseSync() {
         })
         .catch((err) => {
           synced.delete(key)
+          const alreadyFailed = failedPushKeysRef.current.has(key)
+          failedPushKeysRef.current.add(key)
           console.warn('[sync] entry push failed:', err)
           const current = useStore.getState()
           if (current.activeScope === userId) {
@@ -729,7 +765,7 @@ export function useSupabaseSync() {
               syncStatus: canSyncNow() ? 'error' : 'offline',
               syncError: errorMessage(err),
             })
-            requestSyncNow('push-retry')
+            if (!alreadyFailed) requestSyncNow('push-retry')
           }
         })
     }
@@ -742,6 +778,7 @@ export function useDeleteEntry() {
     const userId = state.isAuthenticated && state.user && state.activeScope === state.user.id
       ? state.user.id
       : null
+    const deletedEntry = state.entries.find(e => e.id === id)
     const now = Date.now()
     useStore.setState(s => ({
       entries: s.entries.filter(e => e.id !== id),
@@ -750,10 +787,24 @@ export function useDeleteEntry() {
       editingEntryId: s.editingEntryId === id ? null : s.editingEntryId,
     }))
     if (!userId || !isSupabaseConfigured || !supabase) return
+    // Remember the known photo objects in this account's cleanup queue. They
+    // are only removed after the remote row delete is confirmed (immediately
+    // below, or by the sync loop's tombstone reconciliation after a failure).
+    if (deletedEntry?.attachments?.length) {
+      queueOwnedMediaDeletes(userId, entryAttachmentPaths(deletedEntry))
+    }
+    let remoteDeleted = false
     try {
       await deleteEntryRemote(id, userId)
+      remoteDeleted = true
     } catch (err) {
       console.warn('[sync] immediate delete failed (tombstone kept for retry):', err)
+    }
+    if (remoteDeleted) {
+      const current = useStore.getState()
+      if (current.activeScope === userId && current.isAuthenticated && current.user?.id === userId) {
+        await deleteEntryAttachmentFolder(userId, id)
+      }
     }
     // The tombstone is cleared only by a successful full-sync reconciliation,
     // after any earlier in-flight upload for this id has had time to settle.

@@ -5,6 +5,7 @@ import { MOOD_MAP } from '@/lib/constants'
 import { format } from 'date-fns'
 import { haptic } from '@/lib/haptics'
 import { HeartIcon, HourglassIcon } from './Icons'
+import { EntryCardPhotos } from './Attachments'
 import type { JournalEntry } from '@/types'
 
 export function EntryCard({ entry }: { entry: JournalEntry }) {
@@ -63,9 +64,12 @@ export function EntryCard({ entry }: { entry: JournalEntry }) {
         <p style={{ fontSize: 13, fontWeight: 700, color: 'var(--text)', marginBottom: 4 }}>{entry.subject}</p>
       )}
 
-      <p style={{ fontSize: 13, lineHeight: 1.55, color: entry.subject ? 'var(--muted)' : 'var(--text)', marginBottom: entry.tags.length ? 7 : 0 }}>
+      <p style={{ fontSize: 13, lineHeight: 1.55, color: entry.subject ? 'var(--muted)' : 'var(--text)', marginBottom: (entry.attachments?.length || entry.tags.length) ? 8 : 0 }}>
         {entry.content.slice(0, 110)}{entry.content.length > 110 && '…'}
       </p>
+
+      {/* Photos are rendered only for unlocked entries; sealed capsules never request them. */}
+      <EntryCardPhotos attachments={entry.attachments ?? []} />
 
       {entry.tags.length > 0 && (
         <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap' }}>

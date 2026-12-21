@@ -17,7 +17,8 @@ const SECTIONS: Section[] = [
       { tip: 'Pick a mood first', detail: 'Tap one of the six mood petals before you write -- joyful, calm, sad, loved, fired up, or dreamy. It colors your garden and helps you see patterns over time.' },
       { tip: 'Formatting while writing', detail: 'You can format as you write: ** for bold, * for italic, __ to underline, > for quote and --- for divider. Renders beautifully when you read it back.' },
       { tip: 'Word goal', detail: 'Set a daily word goal in the You tab and a little progress bar shows up as you write. Even 50 words a day adds up to something real.' },
-      { tip: 'Time capsule', detail: 'Tap the hourglass button before saving to lock an entry until a future date. You won\'t be able to read it until then -- it\'s like writing a letter to your future self.' },
+      { tip: 'Add photos', detail: 'Tap Add photos before saving to attach up to 4 pictures to an entry. They\'re resized on your device, stored privately with your account, and show as thumbnails you can tap to open. Photos need you to be signed in.' },
+      { tip: 'Time capsule', detail: 'Tap the hourglass button before saving to lock an entry until a future date. It stays hidden -- along with any photos -- until then, like a letter to your future self.' },
       { tip: 'Assign a notebook', detail: 'If you have notebooks set up, you can assign the entry to one before saving. Great for keeping dreams, gratitude, or work thoughts separate.' },
     ]
   },
@@ -61,8 +62,8 @@ const SECTIONS: Section[] = [
       { tip: 'Dark mode', detail: 'Tap the sun button in the header anytime, or toggle it in Settings. It remembers your preference.' },
       { tip: 'Daily reminder', detail: 'Set a time and the app will remind you to write when you open it around that hour.' },
       { tip: 'Weekly recap', detail: 'Every week you\'ll see a little summary of how you felt, how many words you wrote, and your streak.' },
-      { tip: 'Export your journal', detail: 'Go to Your data and export as JSON (to back up and re-import) or Markdown (to read anywhere, like in Notes or Notion).' },
-      { tip: 'Import a backup', detail: 'If you have a JSON backup, tap Import to merge it back in. It won\'t create duplicates.' },
+      { tip: 'Back up your journal', detail: 'In Your data, download a Backup (.zip) to keep your entries and photos safe -- you can import it later to restore everything. Markdown is for reading anywhere and PDF is ready to print; both include your photos too.' },
+      { tip: 'Import a backup', detail: 'Choose a .zip backup to merge entries and photos back in, or an older .json backup for text only. It won\'t create duplicates, and a backup with photos needs you to be signed in.' },
     ]
   },
   {

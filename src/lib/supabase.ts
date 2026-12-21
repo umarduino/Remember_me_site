@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 import { createClient } from '@supabase/supabase-js'
 import type { Collection, JournalEntry, StickerKey, ThemeKey, UserProfile } from '@/types'
+import { attachmentBelongsToOwner, normalizeAttachments } from './attachmentModel'
 
 const supabaseUrl  = import.meta.env.VITE_SUPABASE_URL  as string
 const supabaseAnon = import.meta.env.VITE_SUPABASE_ANON_KEY as string
@@ -87,16 +88,40 @@ export async function fetchEntries(userId: string): Promise<JournalEntry[]> {
   return rows.map(dbRowToEntry)
 }
 
+let warnedMissingAttachmentsColumn = false
+
+function isMissingAttachmentsColumnError(error: { code?: string | null; message?: string | null } | null): boolean {
+  if (!error) return false
+  const code = error.code ?? ''
+  const message = error.message ?? ''
+  if (!/attachments/i.test(message)) return false
+  return code === '42703' || code === 'PGRST204' || /column|schema cache/i.test(message)
+}
+
 export async function upsertEntry(entry: JournalEntry): Promise<void> {
   if (!supabase) return
   if (!entry.userId || entry.userId === 'local') {
     throw new Error('Cannot upload an entry without an account owner')
   }
-  const { error } = await supabase.from('journal_entries').upsert(entryToDbRow(entry), { onConflict: 'id' })
-  if (error) {
-    console.error('upsertEntry:', error)
-    throw error
+  const row = entryToDbRow(entry)
+  const { error } = await supabase.from('journal_entries').upsert(row, { onConflict: 'id' })
+  if (!error) return
+  if (isMissingAttachmentsColumnError(error)) {
+    // The picture-storage SQL migration has not been applied to this database
+    // yet. Keep text entries syncing by retrying without the attachments field
+    // so existing journals never break while waiting for the migration.
+    if (!warnedMissingAttachmentsColumn) {
+      warnedMissingAttachmentsColumn = true
+      console.warn('[sync] journal_entries.attachments column is missing; entries sync without photos until the migration is applied.')
+    }
+    const { attachments: _attachments, ...legacyRow } = row
+    const retry = await supabase.from('journal_entries').upsert(legacyRow, { onConflict: 'id' })
+    if (!retry.error) return
+    console.error('upsertEntry:', retry.error)
+    throw retry.error
   }
+  console.error('upsertEntry:', error)
+  throw error
 }
 
 export async function deleteEntryRemote(entryId: string, userId: string): Promise<void> {
@@ -184,9 +209,10 @@ export async function saveReminderTime(userId: string, reminderTime: string | nu
 
 // ─── Row mappers ──────────────────────────────────────────────────────────────
 export function dbRowToEntry(row: Record<string, unknown>): JournalEntry {
+  const userId = row.user_id as string
   return {
     id:                   row.id as string,
-    userId:               row.user_id as string,
+    userId,
     subject:              (row.subject as string) ?? '',
     content:              row.content as string,
     mood:                 (row.mood as JournalEntry['mood']) ?? null,
@@ -196,6 +222,7 @@ export function dbRowToEntry(row: Record<string, unknown>): JournalEntry {
     timeCapsuleDelivered: (row.time_capsule_delivered as boolean) ?? false,
     isFavorite:           (row.is_favorite as boolean) ?? false,
     collectionId:         (row.collection_id as string | null) ?? null,
+    attachments:          normalizeAttachments(row.attachments).filter(a => attachmentBelongsToOwner(a, userId)),
     wordCount:            (row.word_count as number) ?? 0,
     createdAt:            row.created_at as string,
     updatedAt:            (row.updated_at as string) ?? (row.created_at as string),
@@ -215,6 +242,7 @@ function entryToDbRow(e: JournalEntry) {
     time_capsule_delivered:e.timeCapsuleDelivered,
     is_favorite:           e.isFavorite ?? false,
     collection_id:         e.collectionId ?? null,
+    attachments:           normalizeAttachments(e.attachments).filter(a => attachmentBelongsToOwner(a, e.userId)),
     word_count:            e.wordCount,
     created_at:            e.createdAt,
     updated_at:            e.updatedAt,
