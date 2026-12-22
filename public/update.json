@@ -1,13 +1,14 @@
 {
-  "version": "2.2.5",
-  "versionCode": 18,
+  "version": "2.3.0",
+  "versionCode": 19,
   "notes": [
-    "Sync now reliably loads large journals with more than 1,000 entries or notebooks, in full and in order.",
-    "Includes the per-account isolation and sticker-sync fixes from 2.2.4.",
-    "Existing entries, notebooks, login, themes, reminders and time capsules are preserved when updating."
+    "Add private photos to entries: up to 4 pictures per entry, with thumbnails and a full-screen viewer.",
+    "Photos are compressed on your phone, stored privately, and hidden while a time capsule is sealed.",
+    "ZIP backup, Markdown and PDF exports now include photos, and imports restore them safely.",
+    "Fixed notebook sync so switching accounts or importing notebooks can never mix or delete another account's journal; existing entries, notebooks and settings are preserved."
   ],
   "apkUrl": "https://github.com/umarduino/Remember_me_site/releases/latest/download/RememberMe.apk",
-  "sha256": "eb41dd917cd0b9bd4fb21ab4053118c2aa008ccd63fddd359c8f158ca6f3fac3",
-  "sizeBytes": 92498827,
-  "publishedAt": "2026-12-18T19:00:51Z"
+  "sha256": "0da78303a9c9f5bfa7b7a424090c87daa304161dd15081d01cefb31c974b1127",
+  "sizeBytes": 96574786,
+  "publishedAt": "2026-12-22T17:31:00Z"
 }
