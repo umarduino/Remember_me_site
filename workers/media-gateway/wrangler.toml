@@ -1,0 +1,12 @@
+name = "remember-me-media"
+main = "src/index.ts"
+compatibility_date = "2026-12-01"
+workers_dev = true
+preview_urls = false
+
+[[r2_buckets]]
+binding = "MEDIA"
+bucket_name = "remember-me-journal-media"
+
+[vars]
+SUPABASE_URL = "https://adrfgcqwwmzcfyofcjfo.supabase.co"

@@ -57,6 +57,12 @@ function friendlyFileError(error: unknown, fallback: string): Error {
   return new BackupError(fallback)
 }
 
+/** Sealed time capsules: content and photos stay hidden in Markdown/PDF (ZIP keeps them). */
+export function isSealedCapsule(entry: Pick<JournalEntry, 'timeCapsuleDate'>): boolean {
+  if (!entry.timeCapsuleDate) return false
+  return new Date(entry.timeCapsuleDate).getTime() > Date.now()
+}
+
 // ─── Backup export (.zip with entries.json + media/<attachmentId>.jpg) ────────
 
 export async function buildBackupZip(entries: readonly JournalEntry[]): Promise<{ blob: Blob; photoCount: number }> {
@@ -120,8 +126,12 @@ function blobToDataUrl(blob: Blob): Promise<string> {
 }
 
 export async function buildMarkdownExport(entries: readonly JournalEntry[]): Promise<string> {
-  const rows = entries.map(entry => ({ entry, attachments: normalizeAttachments(entry.attachments) }))
-  const thumbPaths = [...new Set(rows.flatMap(row => row.attachments.map(att => att.thumbPath)))]
+  const rows = entries.map(entry => ({
+    entry,
+    attachments: normalizeAttachments(entry.attachments),
+    locked: isSealedCapsule(entry),
+  }))
+  const thumbPaths = [...new Set(rows.flatMap(row => (row.locked ? [] : row.attachments.map(att => att.thumbPath))))]
 
   let blobs = new Map<string, Blob>()
   if (thumbPaths.length > 0) {
@@ -146,18 +156,23 @@ export async function buildMarkdownExport(entries: readonly JournalEntry[]): Pro
   }
 
   const lines = ['# Remember Me — Journal Export', `Exported: ${new Date().toLocaleDateString()}`, '']
-  for (const { entry: e, attachments } of rows) {
+  for (const { entry: e, attachments, locked } of rows) {
     const d = new Date(e.createdAt)
     lines.push(`## ${d.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}`)
     if (e.subject) lines.push(`### ${e.subject}`)
     if (e.mood) lines.push(`*Mood: ${e.mood}*`)
-    lines.push('', e.content, '')
-    if (attachments.length > 0) {
-      for (const att of attachments) {
-        const dataUrl = dataUrls.get(att.thumbPath)
-        if (dataUrl) lines.push(`![${escapeMarkdownAlt(att.name)}](${dataUrl})`)
+    if (locked) {
+      lines.push('', `> Time capsule — unlocks ${new Date(e.timeCapsuleDate!).toLocaleDateString()}`, '')
+    } else {
+      lines.push('', e.content, '')
+      // Sealed capsule photos stay hidden; open entries embed thumbnails.
+      if (attachments.length > 0) {
+        for (const att of attachments) {
+          const dataUrl = dataUrls.get(att.thumbPath)
+          if (dataUrl) lines.push(`![${escapeMarkdownAlt(att.name)}](${dataUrl})`)
+        }
+        lines.push('')
       }
-      lines.push('')
     }
     if (e.tags.length) lines.push(`Tags: ${e.tags.join(' ')}`)
     lines.push('\n---\n')
@@ -201,8 +216,14 @@ export function buildPdfHtml(
     const dateStr = d.toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })
     const timeStr = d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })
     const subject = e.subject ? '<div class="subject">' + escapeHtml(e.subject) + '</div>' : ''
-    const content = renderContent(e.content)
-    const attachments = normalizeAttachments(e.attachments)
+    const locked = isSealedCapsule(e)
+    const content = locked
+      ? '<span style="color:' + mutedColor + ';font-style:italic">Time capsule — unlocks '
+        + escapeHtml(new Date(e.timeCapsuleDate!).toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' }))
+        + '</span>'
+      : renderContent(e.content)
+    // Sealed capsule photos are never signed or embedded in the PDF.
+    const attachments = locked ? [] : normalizeAttachments(e.attachments)
     let photos = ''
     if (attachments.length > 0) {
       const imgs = attachments.map(att => {

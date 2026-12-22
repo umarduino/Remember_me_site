@@ -13,6 +13,13 @@ import {
   sanitizeAttachmentFileName,
 } from './attachmentModel'
 import type { EntryAttachment } from '@/types'
+import {
+  gatewayDeletePaths,
+  gatewayListAll,
+  gatewaySignUrls,
+  gatewayUploadObject,
+  isR2MediaEnabled,
+} from './mediaGateway'
 
 export class AttachmentError extends Error {
   constructor(message: string) {
@@ -61,8 +68,8 @@ function friendlyStorageError(err: unknown): string {
       : String(err ?? '')
   const message = raw || 'Unknown error'
   if (/bucket not found/i.test(message)) return 'Photo storage is not set up yet.'
-  if (/row-level security|not authorized|unauthorized|403/i.test(message)) return 'You do not have permission to change these photos.'
-  if (/payload too large|maximum allowed size|exceeded|413/i.test(message)) return 'That photo is too large to upload.'
+  if (/row-level security|not authorized|unauthorized|forbidden|401|403/i.test(message)) return 'You do not have permission to change these photos.'
+  if (/payload too large|maximum allowed size|exceeded|too_large|413/i.test(message)) return 'That photo is too large to upload.'
   if (/failed to fetch|network|offline|load failed/i.test(message)) return 'Could not reach photo storage. Check your connection and try again.'
   return 'Photo storage could not complete that request. Please try again.'
 }
@@ -242,7 +249,38 @@ export async function prepareImportedPhoto(
   }
 }
 
-// ─── Storage operations ───────────────────────────────────────────────────────
+// ─── Storage operations (R2 gateway with Supabase fallback) ───────────────────
+
+async function uploadStorageObject(ownerId: string, path: string, body: Blob, contentType = 'image/jpeg'): Promise<void> {
+  if (!supabase) throw new AttachmentError('Cloud storage is not configured.')
+  if (isR2MediaEnabled()) {
+    const bytes = new Uint8Array(await body.arrayBuffer())
+    await gatewayUploadObject(ownerId, path, bytes, contentType)
+    return
+  }
+  const { error } = await supabase.storage.from(ATTACHMENT_BUCKET).upload(path, body, {
+    contentType,
+    cacheControl: '31536000',
+    upsert: false,
+  })
+  if (error) throw error
+}
+
+async function runPool<T>(items: readonly T[], concurrency: number, worker: (item: T) => Promise<void>): Promise<void> {
+  let next = 0
+  const runners = Array.from(
+    { length: Math.max(1, Math.min(concurrency, items.length)) },
+    async () => {
+      for (;;) {
+        const index = next
+        if (index >= items.length) return
+        next += 1
+        await worker(items[index])
+      }
+    },
+  )
+  await Promise.all(runners)
+}
 
 /**
  * Upload prepared photos for one entry. On any failure, every object uploaded
@@ -259,7 +297,6 @@ export async function uploadPreparedPhotos(
   if (!isSafeStoragePath(`${ownerId}/${entryId}/probe.jpg`)) {
     throw new AttachmentError('Could not prepare safe storage paths for these photos.')
   }
-  const bucket = supabase.storage.from(ATTACHMENT_BUCKET)
   const uploadedPaths: string[] = []
   const result: EntryAttachment[] = []
   try {
@@ -268,20 +305,10 @@ export async function uploadPreparedPhotos(
       if (!isSafeStoragePath(path) || !isSafeStoragePath(thumbPath)) {
         throw new AttachmentError('Could not prepare safe storage paths for these photos.')
       }
-      const mainUpload = await bucket.upload(path, photo.main, {
-        contentType: 'image/jpeg',
-        cacheControl: '31536000',
-        upsert: false,
-      })
-      if (mainUpload.error) throw mainUpload.error
+      await uploadStorageObject(ownerId, path, photo.main)
       uploadedPaths.push(path)
 
-      const thumbUpload = await bucket.upload(thumbPath, photo.thumb, {
-        contentType: 'image/jpeg',
-        cacheControl: '31536000',
-        upsert: false,
-      })
-      if (thumbUpload.error) throw thumbUpload.error
+      await uploadStorageObject(ownerId, thumbPath, photo.thumb)
       uploadedPaths.push(thumbPath)
 
       result.push({
@@ -306,38 +333,68 @@ export async function uploadPreparedPhotos(
 
 /**
  * Remove storage objects by path. Returns the paths that could NOT be confirmed
- * removed so callers can keep them queued for a later retry.
+ * removed so callers can keep them queued for a later retry. When R2 is active
+ * the primary copy is removed there and any legacy Supabase copy is cleaned up
+ * best-effort; a path only counts as done when both removals succeeded.
  */
 export async function removeAttachmentPaths(paths: readonly string[]): Promise<string[]> {
   const clean = [...new Set(paths.filter(isSafeStoragePath))]
   if (clean.length === 0) return []
   if (!supabase) return clean
+  const failed = new Set<string>()
+
+  if (isR2MediaEnabled()) {
+    const byOwner = new Map<string, string[]>()
+    for (const path of clean) {
+      const owner = path.split('/')[0]
+      const group = byOwner.get(owner)
+      if (group) group.push(path)
+      else byOwner.set(owner, [path])
+    }
+    for (const [owner, group] of byOwner) {
+      try {
+        const r2Failed = await gatewayDeletePaths(owner, group)
+        for (const path of r2Failed) failed.add(path)
+      } catch (err) {
+        console.warn('[attachments] could not remove R2 photo files:', err instanceof Error ? err.message : err)
+        for (const path of group) failed.add(path)
+      }
+    }
+  }
+
+  // Legacy Supabase cleanup (and the only cleanup when R2 is not enabled).
   const bucket = supabase.storage.from(ATTACHMENT_BUCKET)
-  const failed: string[] = []
   for (let i = 0; i < clean.length; i += 100) {
     const chunk = clean.slice(i, i + 100)
     try {
       const { error } = await bucket.remove(chunk)
       if (error) {
         console.warn('[attachments] could not remove photo files:', error.message)
-        failed.push(...chunk)
+        for (const path of chunk) failed.add(path)
       }
     } catch (err) {
       console.warn('[attachments] could not remove photo files:', err)
-      failed.push(...chunk)
+      for (const path of chunk) failed.add(path)
     }
   }
-  return failed
+  return clean.filter(path => failed.has(path))
 }
 
-/** Remove every object under an entry's folder (used only after the row delete succeeds). */
-export async function deleteEntryAttachmentFolder(ownerId: string, entryId: string): Promise<void> {
-  if (!supabase || !ownerId || !entryId) return
-  const folder = `${ownerId}/${entryId}`
-  if (!isSafeStoragePath(`${folder}/probe.jpg`)) return
-  const bucket = supabase.storage.from(ATTACHMENT_BUCKET)
+async function listR2Folder(ownerId: string, folder: string): Promise<string[]> {
+  if (!isR2MediaEnabled()) return []
   try {
-    const toRemove: string[] = []
+    return await gatewayListAll(ownerId, `${folder}/`)
+  } catch (err) {
+    console.warn('[attachments] could not list R2 photo folder:', err instanceof Error ? err.message : err)
+    return []
+  }
+}
+
+async function listSupabaseFolder(folder: string): Promise<string[]> {
+  if (!supabase) return []
+  const bucket = supabase.storage.from(ATTACHMENT_BUCKET)
+  const found: string[] = []
+  try {
     for (let offset = 0; offset < 2000; offset += 100) {
       const { data, error } = await bucket.list(folder, { limit: 100, offset })
       if (error) {
@@ -346,33 +403,136 @@ export async function deleteEntryAttachmentFolder(ownerId: string, entryId: stri
       }
       const rows = data ?? []
       for (const item of rows) {
-        if (item && typeof item.name === 'string' && item.name) toRemove.push(`${folder}/${item.name}`)
+        if (item && typeof item.name === 'string' && item.name) found.push(`${folder}/${item.name}`)
       }
       if (rows.length < 100) break
     }
+  } catch (err) {
+    console.warn('[attachments] could not list photo folder:', err)
+  }
+  return found
+}
+
+/** Remove every object under an entry's folder (used only after the row delete succeeds). */
+export async function deleteEntryAttachmentFolder(ownerId: string, entryId: string): Promise<void> {
+  if (!supabase || !ownerId || !entryId) return
+  const folder = `${ownerId}/${entryId}`
+  if (!isSafeStoragePath(`${folder}/probe.jpg`)) return
+  try {
+    const [r2Keys, supaKeys] = await Promise.all([listR2Folder(ownerId, folder), listSupabaseFolder(folder)])
+    const toRemove = [...new Set([...r2Keys, ...supaKeys])]
     if (toRemove.length > 0) await removeAttachmentPaths(toRemove)
   } catch (err) {
     console.warn('[attachments] could not clean photo folder:', err)
   }
 }
 
+function groupPathsByOwner(paths: readonly string[]): Map<string, string[]> {
+  const byOwner = new Map<string, string[]>()
+  for (const path of paths) {
+    const owner = path.split('/')[0]
+    const group = byOwner.get(owner)
+    if (group) group.push(path)
+    else byOwner.set(owner, [path])
+  }
+  return byOwner
+}
+
+/** R2 signed URLs for owned groups. Groups whose R2 call fails are omitted so callers fall back to Supabase. */
+async function signR2Paths(paths: readonly string[]): Promise<Map<string, string | null>> {
+  const signed = new Map<string, string | null>()
+  for (const [owner, group] of groupPathsByOwner(paths)) {
+    try {
+      const result = await gatewaySignUrls(owner, group, ATTACHMENT_SIGNED_URL_TTL_SECONDS)
+      for (const path of group) {
+        if (result.has(path)) signed.set(path, result.get(path) ?? null)
+      }
+    } catch (err) {
+      console.warn('[attachments] could not sign R2 photo links:', err instanceof Error ? err.message : err)
+    }
+  }
+  return signed
+}
+
+async function fetchSignedBlob(url: string): Promise<Blob> {
+  let lastError: unknown = null
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const response = await fetch(url)
+      if (response.ok) return await response.blob()
+      lastError = new Error(`Photo download failed (${response.status}).`)
+      if (response.status === 403 || response.status === 404) break
+    } catch (err) {
+      lastError = err
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error('Photo download failed.')
+}
+
 export async function downloadAttachmentBlobs(paths: readonly string[], concurrency = 4): Promise<Map<string, Blob>> {
   if (!supabase) throw new AttachmentError('Cloud storage is not configured.')
   const unique = [...new Set(paths.filter(isSafeStoragePath))]
   const out = new Map<string, Blob>()
+  if (unique.length === 0) return out
+
+  const fallback: string[] = []
+  if (isR2MediaEnabled()) {
+    const signed = await signR2Paths(unique)
+    const r2Paths = unique.filter(path => typeof signed.get(path) === 'string')
+    await runPool(r2Paths, concurrency, async path => {
+      try {
+        out.set(path, await fetchSignedBlob(signed.get(path)!))
+      } catch (err) {
+        // Dual-read: fall through to the legacy Supabase copy for this path.
+        console.warn('[attachments] R2 photo download failed, trying Supabase copy:', err instanceof Error ? err.message : err)
+      }
+    })
+    for (const path of unique) if (!out.has(path)) fallback.push(path)
+  } else {
+    fallback.push(...unique)
+  }
+
   const bucket = supabase.storage.from(ATTACHMENT_BUCKET)
-  let next = 0
-  const worker = async () => {
-    while (next < unique.length) {
-      const path = unique[next]
-      next += 1
-      const { data, error } = await bucket.download(path)
-      if (error || !data) throw new AttachmentError(friendlyStorageError(error ?? new Error('Photo download failed.')))
-      out.set(path, data)
+  await runPool(fallback, concurrency, async path => {
+    const { data, error } = await bucket.download(path)
+    if (error || !data) throw new AttachmentError(friendlyStorageError(error ?? new Error('Photo download failed.')))
+    out.set(path, data)
+  })
+  return out
+}
+
+/** Sign paths for display: R2 first, then Supabase for missing/legacy/failed ones. */
+async function signPathsForDisplay(paths: readonly string[]): Promise<Map<string, string | null>> {
+  const signed = new Map<string, string | null>()
+  const remaining: string[] = []
+  if (isR2MediaEnabled()) {
+    const r2 = await signR2Paths(paths)
+    for (const path of paths) {
+      const url = r2.get(path)
+      if (typeof url === 'string' && url) signed.set(path, url)
+      else remaining.push(path)
+    }
+  } else {
+    remaining.push(...paths)
+  }
+  if (remaining.length > 0 && supabase) {
+    const bucket = supabase.storage.from(ATTACHMENT_BUCKET)
+    try {
+      const { data, error } = await bucket.createSignedUrls(remaining, ATTACHMENT_SIGNED_URL_TTL_SECONDS)
+      if (error) {
+        console.warn('[attachments] could not sign photo links:', error.message)
+      } else {
+        const rows = data ?? []
+        remaining.forEach((path, index) => {
+          const row = rows[index]
+          signed.set(path, row && !row.error && row.signedUrl ? row.signedUrl : null)
+        })
+      }
+    } catch (err) {
+      console.warn('[attachments] could not sign photo links:', err)
     }
   }
-  await Promise.all(Array.from({ length: Math.min(concurrency, unique.length) }, () => worker()))
-  return out
+  return signed
 }
 
 // ─── Signed URL cache (viewing photos in the private bucket) ──────────────────
@@ -466,22 +626,8 @@ async function flushQueuedUrls(): Promise<void> {
     const allPaths = deferred.map(item => item.path)
     for (let i = 0; i < allPaths.length; i += 50) {
       const chunk = allPaths.slice(i, i + 50)
-      try {
-        const { data, error } = await supabase.storage
-          .from(ATTACHMENT_BUCKET)
-          .createSignedUrls(chunk, ATTACHMENT_SIGNED_URL_TTL_SECONDS)
-        if (error) {
-          console.warn('[attachments] could not sign photo links:', error.message)
-          continue
-        }
-        const rows = data ?? []
-        chunk.forEach((path, index) => {
-          const row = rows[index]
-          signed.set(path, row && !row.error && row.signedUrl ? row.signedUrl : null)
-        })
-      } catch (err) {
-        console.warn('[attachments] could not sign photo links:', err)
-      }
+      const signedChunk = await signPathsForDisplay(chunk)
+      for (const path of chunk) signed.set(path, signedChunk.get(path) ?? null)
     }
   }
 

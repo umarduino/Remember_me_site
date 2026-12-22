@@ -8,6 +8,7 @@ import {
 } from '@/lib/supabase'
 import { deleteEntryAttachmentFolder } from '@/lib/attachments'
 import { entryAttachmentPaths } from '@/lib/attachmentModel'
+import { requestMediaMigration } from '@/lib/mediaMigration'
 import { GUEST_SCOPE, pruneTombstones, type PreferencesPatch } from '@/lib/scopeStorage'
 import { setSyncTrigger, setSyncSignOutControl, requestSyncNow } from '@/lib/syncEvents'
 import { THEMES } from '@/lib/constants'
@@ -600,6 +601,13 @@ export function useSupabaseSync() {
         } else {
           useStore.setState({ isSyncReady: true, syncStatus: 'synced', syncError: null })
           console.log(`[sync] ${reason}: synced`, userId)
+          // Background copy-first backup of legacy Supabase photos to R2. Safe
+          // to call repeatedly: unchanged verified photo sets are skipped.
+          void requestMediaMigration(userId, useStore.getState().entries, () =>
+            alive(gen, userId)
+            && useStore.getState().activeScope === userId
+            && useStore.getState().isAuthenticated
+            && useStore.getState().user?.id === userId)
         }
       } catch (err) {
         if (!alive(gen, userId)) return
@@ -815,6 +823,16 @@ export function useSupabaseSync() {
                 ),
               }
             })
+          }
+          // A pushed entry can bring photo paths with it (new entries, restored
+          // capsules); keep the R2 backup status in step without waiting for
+          // the next full sync.
+          const stillActive = () => {
+            const s = useStore.getState()
+            return s.activeScope === userId && s.isAuthenticated && s.user?.id === userId
+          }
+          if (stillActive()) {
+            void requestMediaMigration(userId, useStore.getState().entries, stillActive)
           }
         })
         .catch((err) => {

@@ -7,10 +7,12 @@ import type { ThemeKey } from '@/types'
 import { useNotifications } from '@/hooks/useNotifications'
 import { normalizeAttachments } from '@/lib/attachmentModel'
 import { requestAttachmentUrls } from '@/lib/attachments'
+import { mediaStorageSummary, useMediaMigrationStatus } from '@/lib/mediaMigration'
 import {
   buildBackupZip,
   buildMarkdownExport,
   buildPdfHtml,
+  isSealedCapsule,
   importParsedBackup,
   parseBackupFile,
 } from '@/lib/backup'
@@ -52,6 +54,8 @@ export function Settings() {
   const [goalInput, setGoalInput] = useState(String(wordCountGoal || ''))
   const [dataBusy, setDataBusy] = useState<null | 'backup' | 'markdown' | 'pdf' | 'import'>(null)
   const [dataNotice, setDataNotice] = useState<{ kind: 'ok' | 'error' | 'info'; text: string } | null>(null)
+  const mediaMigration = useMediaMigrationStatus()
+  const signedInAccount = isAuthenticated && user && activeScope === user.id ? user.id : null
 
   // Reminder time belongs to the active account (guest uses the device value).
   const accountReminder = isAuthenticated && user && activeScope === user.id
@@ -189,7 +193,10 @@ export function Settings() {
         new Blob([markdown], { type: 'text/markdown;charset=utf-8' }),
         `remember-me-journal-${new Date().toISOString().slice(0, 10)}.md`,
       )
-      const photoCount = currentEntries.reduce((n, e) => n + normalizeAttachments(e.attachments).length, 0)
+      const photoCount = currentEntries.reduce(
+        (n, e) => n + (isSealedCapsule(e) ? 0 : normalizeAttachments(e.attachments).length),
+        0,
+      )
       setDataNotice({
         kind: 'ok',
         text: photoCount > 0
@@ -207,7 +214,10 @@ export function Settings() {
     if (dataBusy) return
     setDataNotice(null)
     const currentEntries = useStore.getState().entries
-    const photoPaths = [...new Set(currentEntries.flatMap(e => normalizeAttachments(e.attachments).map(a => a.path)))]
+    // Sealed capsules render a locked placeholder only — never sign their photos.
+    const photoPaths = [...new Set(currentEntries.flatMap(e => (
+      isSealedCapsule(e) ? [] : normalizeAttachments(e.attachments).map(a => a.path)
+    )))]
 
     // Open the print window during the click so pop-up blockers allow it; it is
     // filled in once short-lived links for the private photos are signed.
@@ -584,6 +594,19 @@ export function Settings() {
       {/* Data */}
       <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <SectionLabel>Your data</SectionLabel>
+        {signedInAccount && (
+          <p
+            data-testid="photo-storage-status"
+            style={{
+              fontSize: 11,
+              fontWeight: 600,
+              lineHeight: 1.5,
+              color: mediaMigration.userId === signedInAccount && mediaMigration.phase === 'error' ? 'var(--rose)' : 'var(--muted)',
+            }}
+          >
+            Photo storage: {mediaStorageSummary(mediaMigration, signedInAccount)}
+          </p>
+        )}
         <div className="data-export-grid">
           <button type="button" className="data-format-card" onClick={handleExportBackup}
             disabled={!!dataBusy} data-testid="export-backup">
