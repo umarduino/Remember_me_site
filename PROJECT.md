@@ -62,13 +62,13 @@ After approval, rebuild/finalize the release, verify it, then follow the release
 | Website | <https://remember-me-journal.vercel.app/> |
 | Website repository | `umarduino/Remember_me_site`, branch `main`, public |
 | App repository | `umarduino/Remember_me_app`, branch `main`, private |
-| Release that produced v2.4.0 | App `2cd8818`; website `cbacb44` |
+| Release that produced v2.4.0 | App `2cd8818`; website `cbacb44` (R2 + release), `58d8588` (permanent photos note + MediaFire 2.4.0 letter link) |
 | Live release | GitHub release `v2.4.0` in `umarduino/Remember_me_site` |
 | Live APK size | `96,607,774` bytes |
 | Live APK SHA-256 | `a4237979b60de73f303d0d210fea092a0305b28a9d010d142662c62e5c4cc5ba` |
 | Update manifest | <https://remember-me-journal.vercel.app/update.json> |
 | Latest APK URL | <https://github.com/umarduino/Remember_me_site/releases/latest/download/RememberMe.apk> |
-| Letter APK link | <https://www.mediafire.com/file/vlm1818auhuk3v2/RememberMe-2.2.1.apk/file> |
+| Letter APK link | <https://www.mediafire.com/file/3kt5k9e1wi4x3r5/RememberMe-2.4.0.apk/file> |
 | Photo bucket (private) | Cloudflare R2 `remember-me-journal-media` |
 | Photo gateway | Worker `remember-me-media` — <https://remember-me-media.rememberme-media-umo.workers.dev> |
 | R2 Worker version | `d82b1fd2-43a0-4d0b-b041-551fa353ce2f` (Cloudflare account `b1589ad06e96c6166bfcd4ab6fc7d20b`) |
@@ -84,7 +84,7 @@ Release `2.2.5` (versionCode `18`) adds paged fetching for entries/notebooks in 
 
 **Picture attachments and sync hardening shipped in `2.3.0` (versionCode `19`, 2026-12-22).** Website picture attachments went live on 2026-12-21; the additive Supabase migration `supabase-attachments-migration.sql` was applied to the live project by the user. The website was verified against the real backend with disposable accounts A/B (private uploads, signed-URL viewing, sealed-capsule hiding, realtime, PDF/Markdown/ZIP export, cross-account ZIP import re-keying, edit/delete cleanup, re-import dedupe, console hygiene). Android parity shipped in `2.3.0` with the same backend contract, ZIP v2 backup, deterministic cross-account re-keying for entries and notebooks, and a self-heal for notebook ids that earlier preview builds had pushed into conflict. Before release, the Android preview was verified on the emulator with disposable accounts A/B: photo write/edit/remove/add-limit, EXIF/GPS strip, metadata-only SQLite, thumbnails/gallery/lightbox, sealed-capsule hiding, guest mode text-only and guest photo-import abort, export ZIP/Markdown/PDF with photo bytes, ZIP re-import and legacy JSON import, delete/cascade cleanup scoped to the owner, a 24/24 cross-account RLS/storage probe, and cloud snapshot diffs showing zero changes to the other account. The final `2.3.0` APK was installed over the preview and verified signing in and syncing cleanly with the cloud unchanged. Until `2.4.0`, `public/update.json` and GitHub release `v2.3.0` pointed at the final `RememberMe.apk` (SHA-256 `0da78303a9c9f5bfa7b7a424090c87daa304161dd15081d01cefb31c974b1127`); the preview APK (version `2.2.5`/versionCode `18`) is archived as `RememberMe-2.2.5-preview.2-photos.apk`. Disposable test data was cleaned back to baseline: A = 6 entries / 5 collections, B = 10 entries / 3 collections, zero storage objects in both accounts. The MediaFire letter link was not touched.
 
-**Cloudflare R2 photo storage and the Android Back-button fix shipped in `2.4.0` (versionCode `22`, 2026-12-23).** The website R2 rollout was committed at `cbacb44` (Worker `workers/media-gateway` + dual-read fallback + copy-first migration), Vercel env vars were set and the site deployed, while the live `update.json` and GitHub release stayed at `2.3.0`/`19` during previews. Preview.1 (`2.4.0-preview.1`/versionCode `20`, archived as `RememberMe-2.4.0-preview.1.apk`, SHA-256 `8191bc03094d2fdc5b83ca591cdc112aaf49d8f39010b9ca8c6548bf45fe74e3`) passed R2/migration/guest/isolation tests on disposable accounts A/B, including dual-read, copy-first migration with SHA-256/size verification, R2 upload/cleanup, sealed-capsule export behavior (ZIP includes all 4 photos; Markdown/PDF hide the sealed body and photos), and cross-account isolation; testing also reproduced the Android 15 hardware Back-button bug (Back exited from entry detail instead of returning to Entries). Preview.2 (`2.4.0-preview.2`/versionCode `21`, archived as `RememberMe-2.4.0-preview.2.apk`, SHA-256 `bc7088e01b35b06a21b03255125fca932d3a16b730c386e193e5ef649d810339`) carried the Back fix (`predictiveBackGestureEnabled: false`, manifest `enableOnBackInvokedCallback="false"`, `backBehavior="fullHistory"`, edit-mode `BackHandler`) and passed hardware-Back tests for entry detail, cross-tab history, edit cancel, delete alert, sheets and photo lightbox, plus R2-rendered photos and confirmed UI deletion cleanup. After the user's conditional approval, tests and isolation were re-verified (final A/B probe 29/29 passed including R2 owner-prefix allow/deny and RLS/storage checks; disposable accounts restored to baseline A = 6 entries / 5 collections / 0 objects, B = 10 / 3 / 0, zero Supabase objects and zero R2 keys). The final `2.4.0` APK (versionCode `22`) was rebuilt from the approved source, verified with `aapt`/`apksigner` (package `com.umo.rememberme`, certificate SHA-256 `FA:C6:17:45:DC:09:03:78:6F:B9:ED:E6:2A:96:2B:39:9F:73:48:F0:BB:6F:89:9B:83:32:66:75:91:03:3B:9C`), installed over preview.2 and smoke-tested. GitHub release `v2.4.0` and `public/update.json` point at the final `RememberMe.apk` (SHA-256 `a4237979b60de73f303d0d210fea092a0305b28a9d010d142662c62e5c4cc5ba`, `96,607,774` bytes). Preview APKs were archived separately and never uploaded to GitHub Releases or `update.json`; the MediaFire letter link was not touched. Real-account migration of Ammu's existing Supabase photos to R2 and any deletion of Supabase originals still require separate explicit owner approval (the migration is copy-first and never deletes originals).
+**Cloudflare R2 photo storage and the Android Back-button fix shipped in `2.4.0` (versionCode `22`, 2026-12-23).** The website R2 rollout was committed at `cbacb44` (Worker `workers/media-gateway` + dual-read fallback + copy-first migration), Vercel env vars were set and the site deployed, while the live `update.json` and GitHub release stayed at `2.3.0`/`19` during previews. Preview.1 (`2.4.0-preview.1`/versionCode `20`, archived as `RememberMe-2.4.0-preview.1.apk`, SHA-256 `8191bc03094d2fdc5b83ca591cdc112aaf49d8f39010b9ca8c6548bf45fe74e3`) passed R2/migration/guest/isolation tests on disposable accounts A/B, including dual-read, copy-first migration with SHA-256/size verification, R2 upload/cleanup, sealed-capsule export behavior (ZIP includes all 4 photos; Markdown/PDF hide the sealed body and photos), and cross-account isolation; testing also reproduced the Android 15 hardware Back-button bug (Back exited from entry detail instead of returning to Entries). Preview.2 (`2.4.0-preview.2`/versionCode `21`, archived as `RememberMe-2.4.0-preview.2.apk`, SHA-256 `bc7088e01b35b06a21b03255125fca932d3a16b730c386e193e5ef649d810339`) carried the Back fix (`predictiveBackGestureEnabled: false`, manifest `enableOnBackInvokedCallback="false"`, `backBehavior="fullHistory"`, edit-mode `BackHandler`) and passed hardware-Back tests for entry detail, cross-tab history, edit cancel, delete alert, sheets and photo lightbox, plus R2-rendered photos and confirmed UI deletion cleanup. After the user's conditional approval, tests and isolation were re-verified (final A/B probe 29/29 passed including R2 owner-prefix allow/deny and RLS/storage checks; disposable accounts restored to baseline A = 6 entries / 5 collections / 0 objects, B = 10 / 3 / 0, zero Supabase objects and zero R2 keys). The final `2.4.0` APK (versionCode `22`) was rebuilt from the approved source, verified with `aapt`/`apksigner` (package `com.umo.rememberme`, certificate SHA-256 `FA:C6:17:45:DC:09:03:78:6F:B9:ED:E6:2A:96:2B:39:9F:73:48:F0:BB:6F:89:9B:83:32:66:75:91:03:3B:9C`), installed over preview.2 and smoke-tested. GitHub release `v2.4.0` and `public/update.json` point at the final `RememberMe.apk` (SHA-256 `a4237979b60de73f303d0d210fea092a0305b28a9d010d142662c62e5c4cc5ba`, `96,607,774` bytes). Preview APKs were archived separately and never uploaded to GitHub Releases or `update.json`; the MediaFire letter link was not touched. Real-account migration of Ammu's existing Supabase photos to R2 and any deletion of Supabase originals still require separate explicit owner approval (the migration is copy-first and never deletes originals). On 2026-12-23, at the user's explicit request, the website Write tab's photos announcement was made permanent (non-dismissible, no close button; the old `rm-photos-note-tucked-away` flag is no longer read) and the letter's download panel APK button was updated to the MediaFire copy of `2.4.0` (`https://www.mediafire.com/file/3kt5k9e1wi4x3r5/RememberMe-2.4.0.apk/file`; meta `Version 2.4.0 · 92 MB · Android 7.0+`) in site commit `58d8588`; the letter copy and signature were not changed.
 
 ### Data recovery status
 
@@ -101,7 +101,7 @@ Remember Me is a private journal for Ammu, made by Umo.
 - The **Android app** is a sideloaded Expo/React Native app that is local-first and syncs to the same Supabase tables as the website.
 - The **same Supabase account** gives the same journal on phone and browser.
 - The app has an **in-app updater** that checks the website's `update.json`, downloads the newest GitHub release APK, verifies its SHA-256, and opens Android's installer.
-- The letter's APK button points to a **MediaFire copy of 2.2.1**, separate from the GitHub updater. Keep these two distribution paths distinct.
+- The letter's APK button points to a **MediaFire copy of 2.4.0** (<https://www.mediafire.com/file/3kt5k9e1wi4x3r5/RememberMe-2.4.0.apk/file>), separate from the GitHub updater. Keep these two distribution paths distinct.
 
 ### High-level map
 
@@ -348,10 +348,10 @@ Behavior:
 - Heading “For Ammu”, salutation, personal paragraphs, signature “Your Atlas, Umo, Moo.”
 - Dismissible with `×`; hidden state is `localStorage['rm-letter-tucked-away'] = '1'`.
 - When hidden, a small “A letter from Umo / Read again” chip brings it back.
-- Includes a separate download panel with the MediaFire 2.2.1 link, opening in a new tab with `noopener noreferrer`.
+- Includes a separate download panel with the MediaFire 2.4.0 link, opening in a new tab with `noopener noreferrer`.
 - Light and dark themes, mobile width, close/reopen, and link target were tested.
 
-**Do not change the letter copy, the signature, or the MediaFire URL without explicit permission.** The link is intentionally to 2.2.1 even when the GitHub updater advances.
+**Do not change the letter copy, the signature, or the MediaFire URL without explicit permission.** The link was updated from 2.2.1 to the MediaFire copy of 2.4.0 on 2026-12-23 at the user's explicit request; it is separate from the GitHub updater and should be treated as fixed again unless explicitly asked.
 
 ### Photo announcement note
 
@@ -359,9 +359,10 @@ File: `src/components/PhotoAnnouncement.tsx`
 Styling: `src/styles/glass.css` (`.photo-note*`)  
 Rendered at the top of the Write tab by `src/components/JournalEditor.tsx`, just above the personal letter.
 
-- Dismissible small glass note: “hey :) photos option is here. I couldnt delay it when you asked for it so, enjoy, and stay safe <3” (copy exactly, no added punctuation).
-- Hidden state is `localStorage['rm-photos-note-tucked-away'] = '1'`; no reopen chip (unlike the letter).
+- Permanent small glass note (for now, like the letter): “hey :) photos option is here. I couldnt delay it when you asked for it so, enjoy, and stay safe <3” (copy exactly, no added punctuation).
+- Always rendered on the Write tab: not dismissible, no close button, and the old `rm-photos-note-tucked-away` localStorage flag is no longer read or written.
 - Light/dark styling mirrors the rose-tinted glass of the letter.
+- Made permanent on 2026-12-23 at the user's explicit request so it sits there; do not hide it or change its copy without explicit permission.
 
 ### Website cloud sync
 
@@ -672,7 +673,7 @@ The current live manifest is exactly this release. Keep `sha256` lowercase hex a
 | `C:\Users\umerq\Desktop\RM Active\remember-me-app\package.json` → `version` | JS package metadata | Recommended |
 | `public/update.json` in the site repo | What installed apps see as available | Only after approval |
 | GitHub release tag/asset | Download target | Only after approval |
-| Letter download link | Fixed MediaFire 2.2.1 download for Ammu | Do not change without permission |
+| Letter download link | Fixed MediaFire 2.4.0 download for Ammu (updated 2026-12-23 by explicit request) | Do not change without permission |
 
 The website's `package.json` says `1.0.0`; that is unrelated to the Android app version. Do not use it as the release version.
 
@@ -958,7 +959,7 @@ Do not “helpfully” publish while waiting.
 
 - `npm ci`, `npm run type-check`, `npm run build`.
 - Load the site light and dark at desktop and phone widths.
-- Verify the letter: “For Ammu”, salutation, signature, MediaFire href, new-tab target, tuck-away and “Read again”.
+- Verify the letter: “For Ammu”, salutation, signature, MediaFire 2.4.0 href, new-tab target, tuck-away and “Read again”; verify the photos note is always shown (no close button) and stays after reload.
 - Write/save/edit/delete an entry using the test account.
 - Verify mood, tags, word goal, notebooks, time capsule, favorites, filters, search.
 - Verify garden, word cloud, stickers, weekly recap.
@@ -1027,7 +1028,7 @@ Do not “helpfully” publish while waiting.
 17. **`allowBackup=false`.** Android will not restore the local SQLite database after uninstall. Exports are the safety net.
 18. **A live release should never be replaced in place.** Ship a new higher version if a fix is needed.
 19. **Use Expo SDK 58's versioned docs.** `AGENTS.md` explicitly warns that API memory is unreliable. Use `npx expo install` for compatible packages.
-20. **The letter is personal content, not a marketing surface.** Do not rewrite it or update its fixed MediaFire link as part of a routine app release.
+20. **The letter is personal content, not a marketing surface.** Do not rewrite it or update its fixed MediaFire link as part of a routine app release. The link was updated to the MediaFire copy of 2.4.0 on 2026-12-23 only because the user explicitly asked; treat it as fixed again unless explicitly requested. Likewise, do not hide or remove the photos note without explicit permission (made permanent on 2026-12-23).
 21. **Photos are private, never public.** Bucket `journal-media` must stay private; only short-lived signed URLs may reach the UI/PDF/Markdown. Never put image bytes or data URLs in localStorage or `entries.json`. Sealed time-capsule photos must never be signed or rendered.
 22. **Foreign entry ids cannot be kept on import.** `journal_entries.id` is a global primary key with owner-only RLS. Cross-account imports must re-key entries deterministically (`SHA-256('remember-me:import:<importerKey>:<sourceEntryId>')`, first 16 bytes as UUID v4) before dedupe/upload; same-account imports keep their ids. Keep Android import in parity.
 23. **PostgREST timestamps end in `+00:00`, local ISO strings end in `Z`.** Never compare them with raw string operators; parse to instants (`compareUpdatedAt` in `useSupabaseSync.ts`). Otherwise every full sync re-uploads locally-written entries.
@@ -1099,7 +1100,7 @@ Do not “helpfully” publish while waiting.
 | `src/App.tsx` | Shell, tabs, header, install tip |
 | `src/components/JournalEditor.tsx` | Write tab; renders photo announcement note and letter |
 | `src/components/LetterBanner.tsx` | Personal letter and MediaFire CTA |
-| `src/components/PhotoAnnouncement.tsx` | Dismissible note announcing the photos option |
+| `src/components/PhotoAnnouncement.tsx` | Permanent note announcing the photos option (non-dismissible) |
 | `src/components/Settings.tsx` | Account, preferences, Data card (backup/Markdown/PDF/import), sign-out |
 | `src/components/Attachments.tsx` | Photo picker/gallery/lightbox, edit photo tiles, pending previews |
 | `src/hooks/useSupabaseSync.ts` | Website cloud sync/realtime, timestamp comparison, sign-out pause, media-delete flush |
@@ -1144,7 +1145,7 @@ Do not “helpfully” publish while waiting.
 3. Confirm current live state:
    - `update.json` version/versionCode/hash (currently `2.4.0` / `22` / `a4237979…`)
    - latest GitHub release `v2.4.0`
-   - live letter and MediaFire link
+   - live letter and MediaFire link (currently the MediaFire copy of 2.4.0) and the permanent photos note
    - App Links verification if auth is involved
 4. Use a dedicated test account and test data only.
 5. If changing the app, follow the preview → test → explicit approval → release workflow.
