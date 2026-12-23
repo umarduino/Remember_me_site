@@ -1,9 +1,10 @@
 # Remember Me — Project Handover & Operations Guide
 
-**Last updated:** 2026-12-22
-**Current public release:** `2.3.0` (versionCode `19`)
+**Last updated:** 2026-12-23
+**Current public release:** `2.4.0` (versionCode `22`)
 **Pending preview:** none.
-**Website picture attachments:** live on <https://remember-me-journal.vercel.app/>; **Android app attachments: live in `2.3.0`** (see sections 4 and 6).
+**Website picture attachments:** live on <https://remember-me-journal.vercel.app/>; **Android app attachments: live since `2.3.0`; Android hardware Back-button fix live in `2.4.0`** (see sections 4 and 6).
+**Photo storage:** Cloudflare R2 private bucket behind the `remember-me-media` Worker gateway, with Supabase Storage kept as legacy dual-read fallback (see section 4).
 **Live website:** <https://remember-me-journal.vercel.app/>  
 **Shared backend:** Supabase project `adrfgcqwwmzcfyofcjfo`  
 **Android package:** `com.umo.rememberme`
@@ -50,7 +51,7 @@ After approval, rebuild/finalize the release, verify it, then follow the release
 5. **Keep the signing identity.** Existing installs can only update if every future APK is signed with the same certificate. See section 11.
 6. **Commit and push both repositories after changes.** Do not leave a successful build only in `C:\rm`, which is not a Git repository.
 7. **Do not expose secrets.** Never commit `.env`, `.env.local`, service-role keys, OAuth client secrets, Vercel tokens, GitHub tokens, or the signing keystore.
-8. **Keep photos private.** Picture attachments live only in the private `journal-media` bucket; never expose public URLs, never put image bytes in localStorage or `entries.json`, and never sign or render sealed-capsule photos. Test attachments only with disposable accounts, never Ammu's real journal.
+8. **Keep photos private.** Picture attachments live only in private storage: the Cloudflare R2 bucket `remember-me-journal-media` reached exclusively through the `remember-me-media` Worker gateway (which verifies the Supabase token and enforces the owner prefix), and the legacy Supabase `journal-media` bucket used for dual-read fallback until the owner explicitly approves deleting the originals. Never expose public URLs or make either bucket public, never put image bytes in localStorage or `entries.json`, and never sign or render sealed-capsule photos (except the owner-scoped copy-first migration and ZIP restore backups). Never put the service-role key or the Worker's `MEDIA_SIGNING_SECRET` in either repository or client. Test attachments only with disposable accounts, never Ammu's real journal.
 
 ---
 
@@ -61,13 +62,16 @@ After approval, rebuild/finalize the release, verify it, then follow the release
 | Website | <https://remember-me-journal.vercel.app/> |
 | Website repository | `umarduino/Remember_me_site`, branch `main`, public |
 | App repository | `umarduino/Remember_me_app`, branch `main`, private |
-| Release that produced v2.3.0 | App `0e4ce95`; website `de80007` |
-| Live release | GitHub release `v2.3.0` in `umarduino/Remember_me_site` |
-| Live APK size | `96,574,786` bytes |
-| Live APK SHA-256 | `0da78303a9c9f5bfa7b7a424090c87daa304161dd15081d01cefb31c974b1127` |
+| Release that produced v2.4.0 | App `2cd8818`; website `cbacb44` |
+| Live release | GitHub release `v2.4.0` in `umarduino/Remember_me_site` |
+| Live APK size | `96,607,774` bytes |
+| Live APK SHA-256 | `a4237979b60de73f303d0d210fea092a0305b28a9d010d142662c62e5c4cc5ba` |
 | Update manifest | <https://remember-me-journal.vercel.app/update.json> |
 | Latest APK URL | <https://github.com/umarduino/Remember_me_site/releases/latest/download/RememberMe.apk> |
 | Letter APK link | <https://www.mediafire.com/file/vlm1818auhuk3v2/RememberMe-2.2.1.apk/file> |
+| Photo bucket (private) | Cloudflare R2 `remember-me-journal-media` |
+| Photo gateway | Worker `remember-me-media` — <https://remember-me-media.rememberme-media-umo.workers.dev> |
+| R2 Worker version | `d82b1fd2-43a0-4d0b-b041-551fa353ce2f` (Cloudflare account `b1589ad06e96c6166bfcd4ab6fc7d20b`) |
 | OAuth app callback | <https://remember-me-journal.vercel.app/auth/app> |
 | Supabase project ref | `adrfgcqwwmzcfyofcjfo` |
 | Supabase URL | <https://adrfgcqwwmzcfyofcjfo.supabase.co> |
@@ -78,7 +82,9 @@ The v2.2.3 release was verified end-to-end on the Android emulator, including th
 
 Release `2.2.5` (versionCode `18`) adds paged fetching for entries/notebooks in both clients: stable `created_at`+`id` ordering, 500-row pages, dedupe/no-progress guards, and abort-on-any-page-error so sync never infers deletions from an incomplete fetch. It was verified on the emulator with a disposable account seeded to 1,005 extra entries (all 1,015 pulled locally, oldest included; remote cleanup then propagated only in that account). `public/update.json` pointed at the `v2.2.5` GitHub release asset `RememberMe.apk` until `2.3.0` superseded it.
 
-**Picture attachments and sync hardening shipped in `2.3.0` (versionCode `19`, 2026-12-22).** Website picture attachments went live on 2026-12-21; the additive Supabase migration `supabase-attachments-migration.sql` was applied to the live project by the user. The website was verified against the real backend with disposable accounts A/B (private uploads, signed-URL viewing, sealed-capsule hiding, realtime, PDF/Markdown/ZIP export, cross-account ZIP import re-keying, edit/delete cleanup, re-import dedupe, console hygiene). Android parity shipped in `2.3.0` with the same backend contract, ZIP v2 backup, deterministic cross-account re-keying for entries and notebooks, and a self-heal for notebook ids that earlier preview builds had pushed into conflict. Before release, the Android preview was verified on the emulator with disposable accounts A/B: photo write/edit/remove/add-limit, EXIF/GPS strip, metadata-only SQLite, thumbnails/gallery/lightbox, sealed-capsule hiding, guest mode text-only and guest photo-import abort, export ZIP/Markdown/PDF with photo bytes, ZIP re-import and legacy JSON import, delete/cascade cleanup scoped to the owner, a 24/24 cross-account RLS/storage probe, and cloud snapshot diffs showing zero changes to the other account. The final `2.3.0` APK was installed over the preview and verified signing in and syncing cleanly with the cloud unchanged. `public/update.json` and GitHub release `v2.3.0` point at the final `RememberMe.apk` (SHA-256 `0da78303a9c9f5bfa7b7a424090c87daa304161dd15081d01cefb31c974b1127`); the preview APK (version `2.2.5`/versionCode `18`) is archived as `RememberMe-2.2.5-preview.2-photos.apk`. Disposable test data was cleaned back to baseline: A = 6 entries / 5 collections, B = 10 entries / 3 collections, zero storage objects in both accounts. The MediaFire letter link was not touched.
+**Picture attachments and sync hardening shipped in `2.3.0` (versionCode `19`, 2026-12-22).** Website picture attachments went live on 2026-12-21; the additive Supabase migration `supabase-attachments-migration.sql` was applied to the live project by the user. The website was verified against the real backend with disposable accounts A/B (private uploads, signed-URL viewing, sealed-capsule hiding, realtime, PDF/Markdown/ZIP export, cross-account ZIP import re-keying, edit/delete cleanup, re-import dedupe, console hygiene). Android parity shipped in `2.3.0` with the same backend contract, ZIP v2 backup, deterministic cross-account re-keying for entries and notebooks, and a self-heal for notebook ids that earlier preview builds had pushed into conflict. Before release, the Android preview was verified on the emulator with disposable accounts A/B: photo write/edit/remove/add-limit, EXIF/GPS strip, metadata-only SQLite, thumbnails/gallery/lightbox, sealed-capsule hiding, guest mode text-only and guest photo-import abort, export ZIP/Markdown/PDF with photo bytes, ZIP re-import and legacy JSON import, delete/cascade cleanup scoped to the owner, a 24/24 cross-account RLS/storage probe, and cloud snapshot diffs showing zero changes to the other account. The final `2.3.0` APK was installed over the preview and verified signing in and syncing cleanly with the cloud unchanged. Until `2.4.0`, `public/update.json` and GitHub release `v2.3.0` pointed at the final `RememberMe.apk` (SHA-256 `0da78303a9c9f5bfa7b7a424090c87daa304161dd15081d01cefb31c974b1127`); the preview APK (version `2.2.5`/versionCode `18`) is archived as `RememberMe-2.2.5-preview.2-photos.apk`. Disposable test data was cleaned back to baseline: A = 6 entries / 5 collections, B = 10 entries / 3 collections, zero storage objects in both accounts. The MediaFire letter link was not touched.
+
+**Cloudflare R2 photo storage and the Android Back-button fix shipped in `2.4.0` (versionCode `22`, 2026-12-23).** The website R2 rollout was committed at `cbacb44` (Worker `workers/media-gateway` + dual-read fallback + copy-first migration), Vercel env vars were set and the site deployed, while the live `update.json` and GitHub release stayed at `2.3.0`/`19` during previews. Preview.1 (`2.4.0-preview.1`/versionCode `20`, archived as `RememberMe-2.4.0-preview.1.apk`, SHA-256 `8191bc03094d2fdc5b83ca591cdc112aaf49d8f39010b9ca8c6548bf45fe74e3`) passed R2/migration/guest/isolation tests on disposable accounts A/B, including dual-read, copy-first migration with SHA-256/size verification, R2 upload/cleanup, sealed-capsule export behavior (ZIP includes all 4 photos; Markdown/PDF hide the sealed body and photos), and cross-account isolation; testing also reproduced the Android 15 hardware Back-button bug (Back exited from entry detail instead of returning to Entries). Preview.2 (`2.4.0-preview.2`/versionCode `21`, archived as `RememberMe-2.4.0-preview.2.apk`, SHA-256 `bc7088e01b35b06a21b03255125fca932d3a16b730c386e193e5ef649d810339`) carried the Back fix (`predictiveBackGestureEnabled: false`, manifest `enableOnBackInvokedCallback="false"`, `backBehavior="fullHistory"`, edit-mode `BackHandler`) and passed hardware-Back tests for entry detail, cross-tab history, edit cancel, delete alert, sheets and photo lightbox, plus R2-rendered photos and confirmed UI deletion cleanup. After the user's conditional approval, tests and isolation were re-verified (final A/B probe 29/29 passed including R2 owner-prefix allow/deny and RLS/storage checks; disposable accounts restored to baseline A = 6 entries / 5 collections / 0 objects, B = 10 / 3 / 0, zero Supabase objects and zero R2 keys). The final `2.4.0` APK (versionCode `22`) was rebuilt from the approved source, verified with `aapt`/`apksigner` (package `com.umo.rememberme`, certificate SHA-256 `FA:C6:17:45:DC:09:03:78:6F:B9:ED:E6:2A:96:2B:39:9F:73:48:F0:BB:6F:89:9B:83:32:66:75:91:03:3B:9C`), installed over preview.2 and smoke-tested. GitHub release `v2.4.0` and `public/update.json` point at the final `RememberMe.apk` (SHA-256 `a4237979b60de73f303d0d210fea092a0305b28a9d010d142662c62e5c4cc5ba`, `96,607,774` bytes). Preview APKs were archived separately and never uploaded to GitHub Releases or `update.json`; the MediaFire letter link was not touched. Real-account migration of Ammu's existing Supabase photos to R2 and any deletion of Supabase originals still require separate explicit owner approval (the migration is copy-first and never deletes originals).
 
 ### Data recovery status
 
@@ -102,19 +108,27 @@ Remember Me is a private journal for Ammu, made by Umo.
 ```text
 Browser / installed PWA
         │
-        │ Supabase JS (auth + Postgres + Realtime + Storage)
+        │ Supabase JS (auth + Postgres + Realtime)
         ▼
 Vercel static website ──────────────► Supabase project
         │                              ▲ Postgres + Realtime
-        │ /update.json                 │ private bucket journal-media
+        │ /update.json                 │ legacy/fallback private bucket journal-media
         │ /auth/app                    │
         ▼                              │
-Android app ───────────────────────────┘  same accounts, tables, photo bucket
+Android app ───────────────────────────┘  same accounts and tables
         │
         ├── checks /update.json on the website
         ├── downloads latest GitHub release APK
-        └── opens Android package installer
+        ├── opens Android package installer
+        │
+        └── photo bytes ──► Cloudflare Worker remember-me-media (verifies Supabase token,
+                            enforces <ownerId>/ prefix, signs short-lived URLs)
+                                      │
+                                      ▼
+                             private R2 bucket remember-me-journal-media
 ```
+
+Photos upload to R2 when the provider flag is enabled (both clients in `2.4.0`). Reads are dual-read: R2 signed URLs/downloads first, with Supabase Storage fallback for legacy or missing objects.
 
 Google OAuth flow:
 
@@ -138,11 +152,11 @@ Android app
 | `C:\Users\umerq\Desktop\RM Active\remember-me-app` | App source repository | Git repo; `main`; private GitHub repo. Contains stale generated `android/` directory that is gitignored and **not** the build source. |
 | `C:\Users\umerq\Desktop\RM Active\remember-me-glass` | Website source repository | Git repo; `main`; public GitHub repo; Vercel project linked in `.vercel/project.json`. |
 | `C:\Users\umerq\Desktop\RM Active` | Active project folder | Holds `remember-me-app`, `remember-me-glass`, the handover copy, SQL files, backups, and the APK archive. |
-| `C:\Users\umerq\Desktop\RM Active\apks version control` | APK archive | All release and preview APKs from 2.0.0 through 2.3.0 (including the 2.2.5/18 photo preview as `RememberMe-2.2.5-preview.2-photos.apk`). |
-| `C:\rm` | Native Android build mirror | Full working copy used to produce release APKs. **Not a Git repository.** Contains `C:\rm\android`, the authoritative native config, and `C:\rm\android\app\debug.keystore`. |
+| `C:\Users\umerq\Desktop\RM Active\apks version control` | APK archive | All release and preview APKs from 2.0.0 through 2.4.0 (including the 2.2.5/18 photo preview as `RememberMe-2.2.5-preview.2-photos.apk` and the 2.4.0 previews as `RememberMe-2.4.0-preview.1.apk` and `RememberMe-2.4.0-preview.2.apk`). |
+| `C:\rm` | Native Android build mirror | Full working copy used to produce release APKs. **Not a Git repository.** Contains `C:\rm\android`, the authoritative native config (including `android:enableOnBackInvokedCallback="false"`), `C:\rm\android\app\debug.keystore`, and `C:\rm\.env` (Supabase + R2 provider flags). |
 | `C:\Users\umerq\Desktop\RM Active\remember-me-app\SETUP.md` | Old setup notes | Stale in places (old project name, old JDK path). This handover supersedes it. |
 | `C:\Users\umerq\Desktop\RM Active\remember-me-app\AGENTS.md` | Expo agent rules | Read before changing app code. It warns that Expo SDK 58 APIs must be checked against versioned docs. |
-| `C:\Users\umerq\Desktop\RM Active\remember-me-app\app.json` | Expo config | Package, version, App Link intent filter, permissions, plugins. |
+| `C:\Users\umerq\Desktop\RM Active\remember-me-app\app.json` | Expo config | Package, version, App Link intent filter, permissions, plugins, `predictiveBackGestureEnabled: false`. |
 | `C:\rm\android\app\build.gradle` | Native APK config | Authoritative `versionCode`/`versionName` and signing config for the APK. |
 
 ### Why `C:\rm` exists
@@ -253,6 +267,23 @@ Backup / export / import behavior (Settings → Data card):
 - PDF export embeds photos via 1-hour signed URLs in a synchronously opened print window, waits for images (`load`/`error`, 20 s fallback), then calls `print()`; on error the popup is closed and an error notice shown.
 - ZIP backup deliberately includes sealed-capsule photos (same as the website) because the backup is the restore path; Markdown and PDF exports exclude sealed-capsule content and photos. Sealed capsules show no dead-end edit control on the detail screen.
 
+### Cloudflare R2 photo storage (live in 2.4.0, 2026-12-23)
+
+Architecture, files, and infrastructure:
+
+- Website Worker source: `workers/media-gateway/src/index.ts`, `workers/media-gateway/wrangler.toml`, `workers/media-gateway/test/worker.test.ts` (13 Vitest tests). Client files (website): `src/lib/mediaGateway.ts`, `src/lib/mediaMigration.ts`, `src/lib/attachments.ts`, `src/lib/backup.ts`, `src/hooks/useSupabaseSync.ts`, `src/components/Settings.tsx`. Client files (Android): `src/lib/mediaGateway.ts`, `src/lib/mediaMigration.ts`, `src/lib/attachments.ts`, `src/lib/cloudSyncContext.tsx`, `src/app/(tabs)/you.tsx`.
+- Cloudflare account `b1589ad06e96c6166bfcd4ab6fc7d20b`; Worker `remember-me-media` at `https://remember-me-media.rememberme-media-umo.workers.dev`; deployed Worker version `d82b1fd2-43a0-4d0b-b041-551fa353ce2f`; private R2 bucket `remember-me-journal-media` (binding `MEDIA`). The bucket has no public access; the Worker is the only gateway.
+- Worker config: `SUPABASE_URL=https://adrfgcqwwmzcfyofcjfo.supabase.co` in `wrangler.toml`, secrets `SUPABASE_ANON_KEY` and `MEDIA_SIGNING_SECRET` (at least 32 characters) set with `wrangler secret put` (never committed). The Worker verifies each caller's Supabase access token with `GET <SUPABASE_URL>/auth/v1/user` using the anon key, and requires every requested path to start with `<callerUserId>/`; mixed own+foreign path batches are rejected entirely.
+- Worker endpoints: `GET /health`; `PUT /v1/object?path=...` (immutable JPEG upload, 409 if exists); `POST /v1/sign` (batch HMAC signed media URLs `/v1/media?path=...&exp=...&sig=...`); `POST /v1/delete`; `POST /v1/exists`; `POST /v1/list`; `POST /v1/verify` (SHA-256 + byte-size check). `GET /v1/media` serves bytes only with a valid, unexpired signature; unsigned/tampered requests are denied.
+- Provider flags: website `VITE_MEDIA_PROVIDER=r2` + `VITE_MEDIA_WORKER_URL` (Vercel env set and site deployed); Android `EXPO_PUBLIC_MEDIA_PROVIDER=r2` + `EXPO_PUBLIC_MEDIA_WORKER_URL` (set in `C:\rm\.env`; changing these requires a rebuild). When the provider is unset or not `r2`, both clients keep using Supabase Storage exactly as before. `.env.example` documents the flags; values are not secrets but are deployment-specific.
+- Uploads when R2 is enabled go to R2 through the Worker; deletions remove the R2 primary copy and any legacy Supabase copy, always only after confirmed row changes (same `pendingMediaDeletes`/row-delete rule as before). Reads are dual-read: signed URLs request R2 first and fall back to Supabase for missing/legacy/failed paths; byte downloads try R2 first and fall back to the Supabase copy on failure. Folder cleanup lists both the R2 and Supabase owner folders and removes both.
+- Copy-first migration (`mediaMigration.ts` in both clients): after each successful sync (and after an entry push for the app), the signed-in owner's live entries' attachment paths (including sealed capsules, owner-only) are checked in R2; missing objects are downloaded from Supabase Storage, uploaded to R2, and verified by SHA-256 and byte size. It is resumable, idempotent, uses a small concurrency pool, skips unchanged already-verified sets, shares one run per account+path set, and stops when the account scope changes. **It never deletes Supabase originals.** You (app) and Settings → Data (website) show a “Photo storage: …” status line (ready / checking / backing up n/m / all n files verified / paused retrying / error).
+- Rollback: the legacy Supabase bucket and originals remain intact, and unsetting the provider flag returns both clients to Supabase Storage for existing photos. New photos uploaded while R2 was live exist only in R2, so keep the Worker and bucket deployed (or re-enable R2 for reads) while any R2-only photos exist. Do not delete Supabase originals or the R2 bucket without a fresh backup and explicit owner approval.
+- Sealed capsules: migration/backups may copy their photo bytes under the owner's own prefix, but UI, Markdown and PDF exports still never sign or render sealed-capsule photos; ZIP backup deliberately includes them (restore path).
+- Verification (disposable A/B only): website R2/migration/guest/isolation E2E passed before the Android rollout; Android preview.1 (`2.4.0-preview.1`/20) verified R2 upload, dual-read, migration, guest text-only/abort, sealed export hiding, and cross-account isolation. Preview.2 (`2.4.0-preview.2`/21) verified R2-rendered photos in the entry gallery/lightbox and UI cleanup on delete. The final post-cleanup probe passed 29/29: A/B own-prefix listings, B can upload/list/sign/read/delete its own probe object, A is denied listing/signing/uploading/deleting/exists/verify on B paths, mixed path batches denied, unsigned/tampered/foreign signed URLs denied, unauthenticated listing denied, Supabase RLS/storage denials, and both R2 prefixes empty after cleanup. The temporary probe object was deleted and both prefixes ended at 0 keys.
+- Baseline after cleanup: A = 6 entries / 5 collections / 0 Supabase objects / 0 R2 keys; B = 10 entries / 3 collections / 0 Supabase objects / 0 R2 keys. A before/after snapshot diff is empty; B's only pre-existing change was the unrelated `STICKER_SYNC_B_CAPSULE` delivered flag. **Real-account migration of Ammu's existing photos to R2 and deleting any Supabase originals have NOT been done and require separate explicit owner approval.**
+- Worker operations: `cd workers/media-gateway`, `npm ci`, `npm run typecheck`, `npm test`, then deploy with Wrangler using the Cloudflare account (credentials are local/secret and never committed); update secrets with `wrangler secret put SUPABASE_ANON_KEY` / `wrangler secret put MEDIA_SIGNING_SECRET`. Verify `GET /health` after deploys.
+
 ### RLS, triggers, and realtime
 
 - RLS is enabled on `journal_entries`, `user_profiles`, and `collections`.
@@ -292,7 +323,7 @@ Do not promise working reminder emails until the missing function, secrets, depl
 - Tailwind utilities plus custom CSS variables; main visual system in `src/styles/glass.css`
 - `vite-plugin-pwa` for installability/offline caching
 - `fflate@0.8.2` for ZIP backup/restore
-- Supabase Storage (private bucket `journal-media`, signed URLs only)
+- Photo storage: Cloudflare R2 private bucket `remember-me-journal-media` via the media-gateway Worker (dual-read fallback to legacy private Supabase Storage bucket `journal-media`; signed URLs only)
 - Framer Motion, lucide icons, `react-hot-toast`
 - Optional AI module with local fallback; the local env has no Anthropic key, and active Claude AI must not be assumed unless Vercel is explicitly configured and tested
 
@@ -353,7 +384,7 @@ Behavior:
 - Failed uploads are retried when the browser comes online.
 - Signing out resets the local entry list in the UI; cloud rows remain, but unsynced local edits can be lost. Let the initial sync finish and export a backup before signing out if anything is pending.
 - Collection syncing is simpler than entry syncing and has the `updated_at` limitation noted above.
-- Photos are handled by the attachment subsystem described in section 4 (“Picture attachments”): metadata rides `journal_entries.attachments`, objects live in the private `journal-media` bucket, and pending media deletions are flushed only after the server confirms the updated entry version.
+- Photos are handled by the attachment subsystem described in section 4 (“Picture attachments” and “Cloudflare R2 photo storage”): metadata rides `journal_entries.attachments`, objects live in the private R2 bucket via the Worker gateway (Supabase Storage remains the dual-read fallback), the copy-first migration copies legacy Supabase photos to R2 without deleting originals, and pending media deletions are flushed only after the server confirms the updated entry version.
 
 This website sync path is **not** the same implementation as the app's sync path. Do not assume invariants from the app's core sync code apply here. Do not test deletions or large merges on the real account.
 
@@ -376,7 +407,7 @@ npm run build
 vercel --prod --yes
 ```
 
-Verify the live deployment rather than trusting the CLI output. The website is static; there is no server API of its own. Public files such as `/.well-known/assetlinks.json`, `/update.json`, `/site.webmanifest`, and the icons ship from `public/`.
+Verify the live deployment rather than trusting the CLI output. The website is static; there is no server API of its own. Public files such as `/.well-known/assetlinks.json`, `/update.json`, `/site.webmanifest`, and the icons ship from `public/`. The website R2 provider configuration comes from Vercel environment variables `VITE_MEDIA_PROVIDER=r2` and `VITE_MEDIA_WORKER_URL` (already set); changing them requires a fresh build/deploy.
 
 ---
 
@@ -404,6 +435,18 @@ Verify the live deployment rather than trusting the CLI output. The website is s
 | `src/app/entry/[id].tsx` | Entry detail: read/edit, photo gallery/lightbox and edit tiles, favorite, delete, capsule state, Markdown-ish display |
 | `src/app/auth/app.tsx` | App Link route; re-exports `../auth-callback` |
 | `src/app/auth-callback.tsx` | Friendly “Finishing sign-in” screen |
+
+### Hardware Back-button behavior and fix (live in 2.4.0)
+
+- **Root cause of the 2.4.0 bug:** React Native 0.88's `ReactActivity` registers its predictive-back callback (`mBackPressedCallback`) only when `Build.VERSION.SDK_INT >= 36` and the app targets SDK 36. With `android:enableOnBackInvokedCallback="true"` (the Expo/Android default), pressing Back on Android 15 (API 35, the test emulator) finished the activity directly without dispatching `hardwareBackPress` to JS, so Back from an entry or an inner screen jumped to the launcher/home instead of returning to the previous screen.
+- **Fix (must be preserved):**
+  - `expo.android.predictiveBackGestureEnabled: false` in both `C:\Users\umerq\Desktop\RM Active\remember-me-app\app.json` and `C:\rm\app.json`; the Expo config plugin maps this to `android:enableOnBackInvokedCallback="false"` when prebuilding.
+  - `android:enableOnBackInvokedCallback="false"` explicitly present on `<application>` in `C:\rm\android\app\src\main\AndroidManifest.xml` (the native build mirror; verify it remains `false` after any prebuild).
+  - `<Tabs backBehavior="fullHistory">` in `src/app/(tabs)/_layout.tsx` so Android Back walks the complete tab history instead of jumping straight to the first tab/home.
+  - In `src/app/entry/[id].tsx`, a `BackHandler` while `editing` cancels the edit first: returns to the entry view, restores subject/content/mood/attachments and clears pending edit photos (revoking previews), and stays on the entry (returns `true`; ignored as a no-op while `savingEdit`).
+  - RN `Modal` sheets and the photo lightbox close via `onRequestClose`; the delete confirmation `Alert.alert` is non-cancelable by default, so hardware Back is ignored while it is open (KEEP dismisses and stays on the entry).
+  - While editing, the body input has `autoFocus`, so the IME is logically shown; the first Android Back hides the keyboard (standard behavior), the next cancels edit/stays on the entry, and the next returns to the previous screen. If the IME is already hidden, Back cancels edit directly.
+- **Verified on preview.2 and final 2.4.0 (Android 15 emulator, disposable accounts only):** entry detail → Back → Entries; Write → Garden → Entries → Back → Garden → Back → Write → Back exits to the launcher; You → Back → Write; Garden → Back → Write; You → Garden → Back → You → Back → Write → Back → exits; edit mode Back (after IME hidden) cancels edit and stays on the entry, next Back → Entries; header `Go back` → Entries; delete alert ignores Back, KEEP dismisses and next Back → Entries; Write time-capsule sheet, Entries date-range sheet and You daily-reminder sheet close on Back and stay on the tab; photo lightbox closes on Back and stays on entry detail, second Back → Entries.
 
 ### Local data model
 
@@ -463,6 +506,8 @@ Current behavior:
 - Backup (`src/lib/backup.ts`): ZIP v2 export (`entries.json` + `media/<id>.jpg`, `fflate` level 0; includes sealed-capsule photos because ZIP is the restore path), Markdown thumbnails and PDF photos as embedded data URIs (sealed capsules excluded), atomic import matching the website (same-account ids kept, foreign entry ids SHA-256 re-keyed via `expo-crypto`, foreign notebook ids re-keyed deterministically too, photos re-uploaded under the importer, full rollback on failure/account change).
 - Sealed capsules: the detail screen hides the “Edit entry” button while locked (`!editing && !locked`) in addition to hiding photos, so there is no dead-end edit path.
 - Release: `2.3.0`/versionCode `19` (bumped from the `2.2.5`/`18` preview). Release APK SHA-256 `0da78303a9c9f5bfa7b7a424090c87daa304161dd15081d01cefb31c974b1127`, size `96,574,786` bytes. Future changes still follow preview → user testing → explicit approval → release; never touch `update.json` or MediaFire for a preview.
+
+**Cloudflare R2 photo storage (live in 2.4.0, 2026-12-23):** The app mirrors the website R2 rollout: `src/lib/mediaGateway.ts` (Worker client, token/owner fence, upload/sign/delete/exists/list/verify plus 409 handling), `src/lib/mediaMigration.ts` (background copy-first migration invoked after full sync and after entry pushes, SHA-256/size verification, never deletes Supabase originals), `src/lib/attachments.ts` (R2 primary upload, dual-read signed URLs/download fallback to Supabase, combined R2+legacy folder cleanup), and `src/app/(tabs)/you.tsx` (“Photo storage: …” status line under Cloud sync). Release: `2.4.0`/versionCode `22` (previews `2.4.0-preview.1`/`20` and `2.4.0-preview.2`/`21`). Final APK SHA-256 `a4237979b60de73f303d0d210fea092a0305b28a9d010d142662c62e5c4cc5ba`, size `96,607,774` bytes. Preview.2 and final include the hardware Back-button fix above. See section 4 “Cloudflare R2 photo storage” for architecture, env, migration, rollback, and verification details.
 
 **Legacy code warning:** `src/core/sync/engine.ts` and `src/core/sync/api.ts` are an older outbox/cursor sync design. They are not imported by the current app. Do not assume the “INV” comments in that engine describe the active sync behavior. The active behavior is in `cloudSyncContext.tsx` and `cloudSync.ts`. If you ever migrate back to the engine, test exhaustively first.
 
@@ -587,18 +632,18 @@ File: `src/lib/updateService.ts`
 
 ```json
 {
-  "version": "2.3.0",
-  "versionCode": 19,
+  "version": "2.4.0",
+  "versionCode": 22,
   "notes": [
-    "Add private photos to entries: up to 4 pictures per entry, with thumbnails and a full-screen viewer.",
-    "Photos are compressed on your phone, stored privately, and hidden while a time capsule is sealed.",
-    "ZIP backup, Markdown and PDF exports now include photos, and imports restore them safely.",
-    "Fixed notebook sync so switching accounts or importing notebooks can never mix or delete another account's journal; existing entries, notebooks and settings are preserved."
+    "Photos now use private Cloudflare R2 storage through a secure media gateway, with existing Supabase photos copied safely in the background (originals kept until you approve cleanup).",
+    "Fixed Android Back button so it returns to the previous menu or tab instead of jumping to the home screen; while editing an entry, Back cancels the edit first.",
+    "Photo viewing, uploads, edits, deletions, ZIP/Markdown/PDF exports and sealed time capsules keep working as before.",
+    "Account isolation and photo privacy verified with test accounts; existing entries, notebooks and settings are preserved."
   ],
   "apkUrl": "https://github.com/umarduino/Remember_me_site/releases/latest/download/RememberMe.apk",
-  "sha256": "0da78303a9c9f5bfa7b7a424090c87daa304161dd15081d01cefb31c974b1127",
-  "sizeBytes": 96574786,
-  "publishedAt": "2026-12-22T17:31:00Z"
+  "sha256": "a4237979b60de73f303d0d210fea092a0305b28a9d010d142662c62e5c4cc5ba",
+  "sizeBytes": 96607774,
+  "publishedAt": "2026-12-23T15:09:40Z"
 }
 ```
 
@@ -720,7 +765,7 @@ C:\rm\android\app\build\outputs\apk\release\app-release.apk
 
 Do not skip the forced bundle task after changing JS/TS. A stale APK can otherwise look successful while containing old code. If the native config changed, `assembleRelease` still packages the current native config, but re-check versionCode/versionName.
 
-**Build wrapper (known-good):** launching Gradle in the foreground from PowerShell sometimes appears to stall after the bundle task even while the Java process is still working. The reliable pattern used for builds #228 and #230 is a small detached `cmd.exe` wrapper that sets `JAVA_HOME`/`ANDROID_HOME`, redirects output to a log, runs the forced bundle task, records `BUNDLE_EXIT`, then runs `assembleRelease` and records `GRADLE_EXIT` (for example `C:\rm\run-build-230.cmd` → `C:\rm\build-230-release.log`). Start it with `Start-Process cmd.exe '/c','C:\rm\run-build-...cmd' -WindowStyle Hidden` and wait for `GRADLE_EXIT=0` in the log before copying the APK.
+**Build wrapper (known-good):** launching Gradle in the foreground from PowerShell sometimes appears to stall after the bundle task even while the Java process is still working. The reliable pattern used for builds #228 and #230 is a small detached `cmd.exe` wrapper that sets `JAVA_HOME`/`ANDROID_HOME`, redirects output to a log, runs the forced bundle task, records `BUNDLE_EXIT`, then runs `assembleRelease` and records `GRADLE_EXIT` (for example `C:\rm\run-build-240.cmd` → `C:\rm\build-240.log`). Start it with `Start-Process cmd.exe '/c','C:\rm\run-build-...cmd' -WindowStyle Hidden` and wait for `GRADLE_EXIT=0` in the log before copying the APK.
 
 ### Verify the APK before delivering it
 
@@ -873,7 +918,10 @@ Use a preview suffix and monotonically increasing integer codes:
 | Preview for 2.2.5 pagination fix | `2.2.5-preview.1` | `17` |
 | Preview for 2.3.0 photos + sync fixes | `2.2.5` (syncfix preview; same name/code as live 2.2.5) | `18` |
 | Final for 2.3.0 (photos + sync fixes) | `2.3.0` | `19` |
-| Current live | `2.3.0` | `19` |
+| Preview for 2.4.0 R2 rollout | `2.4.0-preview.1` | `20` |
+| Preview for 2.4.0 Back-button fix | `2.4.0-preview.2` | `21` |
+| Final for 2.4.0 (R2 + Back fix, after explicit approval) | `2.4.0` | `22` |
+| Current live | `2.4.0` | `22` |
 
 The final must be higher than the highest preview the tester installed, otherwise the in-app updater cannot offer it and Android may refuse a downgrade.
 
@@ -919,8 +967,9 @@ Do not “helpfully” publish while waiting.
 - Verify live changes with the service worker blocked or after a hard reload.
 - Never use Ammu's real account for destructive tests.
 - Pictures (disposable accounts only): compose with 2+ photos while signed in, 4-photo limit, ~10 MB reject, blob previews revoked on save/cancel, guest mode stays text-only with sign-in hint, reload persistence, card thumbnails + lightbox, sealed-capsule photos never signed/displayed, realtime second tab, edit remove/add with deferred cleanup, delete folder cleanup, PDF/Markdown/ZIP exports, ZIP import as another account (re-keyed ids, photos re-uploaded under importer, re-import dedupe with no uploads), JSON import drops photo metadata with notice, guest import of a photo backup aborts, and zero sync/RLS console errors including at sign-out.
+- R2 photo storage (disposable accounts only): upload/view/edit/delete uses R2 through the Worker; dual-read falls back to legacy Supabase paths; copy-first migration copies Supabase originals to R2 with SHA-256/size verification and never deletes Supabase originals; the “Photo storage: …” status in Settings → Data reflects progress; sealed-capsule hiding still holds; signed URLs expire and tampered/unsigned requests are denied; guest mode stays text-only and guest photo import aborts; A/B snapshot diffs and R2 listings confirm isolation and zero leftovers.
 - Sync regressions: a manual full sync of an unchanged journal uploads zero entries, and no entry POST is issued between a logout request and the next sign-in.
-- Real-backend E2E and mock suites live in `C:\Users\umerq\AppData\Local\Temp\opencode\` (`att-cloud-e2e.mjs`, `att-core.mjs`, `att-backup.mjs`, `att-errors.mjs`, `att-mock-backend.mjs`, `att-test-lib.mjs`, `att-cleanup-leftovers.mjs`). They are disposable local test tooling, not part of either repository; A/B test accounts must be left at baseline (6 rows / 10 rows, empty storage roots) after every run.
+- Real-backend E2E and mock suites live in `C:\Users\umerq\AppData\Local\Temp\opencode\` (`att-cloud-e2e.mjs`, `att-core.mjs`, `att-backup.mjs`, `att-errors.mjs`, `att-mock-backend.mjs`, `att-test-lib.mjs`, `att-cleanup-leftovers.mjs`, plus the R2 helpers `rm_r2_*.mjs`, `rm_snapshot.mjs`, `rm_diff_snap.py`). They are disposable local test tooling, not part of either repository; A/B test accounts must be left at baseline (A 6 rows / 5 collections, B 10 rows / 3 collections, zero Supabase objects and zero R2 keys) after every run.
 
 ### Android app
 
@@ -936,8 +985,10 @@ Do not “helpfully” publish while waiting.
 - Update check against a safe test manifest if available; otherwise test the final updater only after release as described above.
 - Verify the app does not show stale UI after a source change (the forced bundle task exists for this reason).
 - Pictures (disposable accounts only): signed-in attach 1–4 photos, 4-photo limit, EXIF/GPS stripped by re-encode, SQLite stores metadata only (`attachments_json`), thumbnails/gallery/lightbox, remove photo on edit + add another (deferred cleanup only after sync confirms), sealed capsule hides photos and the Edit button, guest mode text-only and guest import of photo backups aborts, entry delete removes only its own storage folder after row delete, ZIP/Markdown/PDF exports and ZIP re-import/legacy JSON import, and cross-account sync/delete/import never touches the other account (snapshot-diff both accounts before/after).
+- Hardware Back button (Android 15/API 35 and targetSdk 36): entry detail → Back → Entries; cross-tab history (Write → Garden → Entries → Back → Garden → Back → Write → Back exits); edit cancel; sheet/lightbox close; delete alert ignores Back; no jump to the launcher/home from inner screens.
+- R2 on Android (disposable accounts only): signed-in upload goes to R2 and renders in gallery/lightbox; legacy Supabase photo renders via dual-read fallback; migration copies legacy originals to R2 and reports verified status; delete entry removes R2 primary + legacy Supabase copies only after confirmed row delete; ≤10 MB/4-photo limits and sealed-capsule hiding unchanged; zero sync errors.
 - Sync/notebook self-heal regression: signing in an account that previously imported foreign notebooks clears conflicts to “Synced just now” with no error/paused label, keeps entry counts, and changes nothing in the other test account.
-- Leave disposable accounts A/B at baseline after tests (A = 6 entries / 5 collections, B = 10 entries / 3 collections, zero storage objects); take fresh evidence snapshots before/after cleanup, never overwrite old ones.
+- Leave disposable accounts A/B at baseline after tests (A = 6 entries / 5 collections, B = 10 entries / 3 collections, zero Supabase objects and zero R2 keys); take fresh evidence snapshots before/after cleanup, never overwrite old ones.
 
 ### App Links
 
@@ -993,6 +1044,13 @@ Do not “helpfully” publish while waiting.
 34. **Markdown/PDF exports must not leak sealed capsules, but ZIP backups deliberately include them** so a restore keeps the capsule intact. Do not “fix” ZIP export to drop sealed photos.
 35. **The archived 2.3.0 photo preview kept version `2.2.5`/code `18`, not a `-preview.N` suffix.** Archive such builds with a descriptive filename and never upload them to GitHub Releases or `update.json`; future previews should use a distinctive `-preview.N` name and a code above live where practical.
 
+36. **R2 photo storage is private and gateway-only.** Never make `remember-me-journal-media` public or expose direct bucket URLs; all access goes through the `remember-me-media` Worker, which verifies the Supabase token and enforces the `<userId>/` prefix. Keep `MEDIA_SIGNING_SECRET` and `SUPABASE_ANON_KEY` only as Worker secrets; never put a Cloudflare API token, Worker secret, or service-role key in either repo or client.
+37. **R2 reads are dual-read and migrations are copy-first.** R2-first with Supabase fallback is what keeps legacy photos visible; do not remove the Supabase fallback or delete Supabase originals until the owner explicitly approves cleanup after a verified full migration. The migration must verify SHA-256 and byte size before counting a copy and must never delete originals.
+38. **Provider flags are build/deploy-time.** Website `VITE_MEDIA_PROVIDER`/`VITE_MEDIA_WORKER_URL` live in Vercel env (redeploy after changes); Android `EXPO_PUBLIC_MEDIA_PROVIDER`/`EXPO_PUBLIC_MEDIA_WORKER_URL` are baked into the JS bundle (`C:\rm\.env`; rebuild after changes). Leaving them unset falls back to Supabase Storage for existing photos; R2-only photos still need the Worker/bucket reachable.
+39. **The predictive-back fix is load-bearing on Android 15.** Keep `predictiveBackGestureEnabled: false` in both app.json files, `android:enableOnBackInvokedCallback="false"` in `C:\rm\android\app\src\main\AndroidManifest.xml`, `backBehavior="fullHistory"`, and the edit-mode `BackHandler`. Re-enabling predictive back or regenerating the manifest without the flag brings back the “Back jumps to home” bug on API 35. Retest hardware Back after any native/prebuild change.
+40. **R2 verification checks must leave both accounts at baseline.** Use only disposable A/B; if listing/sign/delete isolation probes need an object when a prefix is empty, create a temporary object under the disposable account's own prefix and delete it in a `finally` block; confirm 0 Supabase objects and 0 R2 keys afterwards, and never touch Ammu's real account.
+41. **Preview builds for 2.4.0:** `RememberMe-2.4.0-preview.1.apk` (version `2.4.0-preview.1`/code `20`, SHA-256 `8191bc03094d2fdc5b83ca591cdc112aaf49d8f39010b9ca8c6548bf45fe74e3`) and `RememberMe-2.4.0-preview.2.apk` (version `2.4.0-preview.2`/code `21`, SHA-256 `bc7088e01b35b06a21b03255125fca932d3a16b730c386e193e5ef649d810339`) are archived in `apks version control`; final is `RememberMe-2.4.0.apk` (version `2.4.0`/code `22`). Never reuse codes `20`/`21`/`22` or upload previews anywhere public.
+
 ---
 
 ## 16. File map
@@ -1024,7 +1082,9 @@ Do not “helpfully” publish while waiting.
 | `src/lib/notifications.ts` | Local reminder/capsule notifications |
 | `src/lib/backup.ts` | ZIP/Markdown/PDF export (photos embedded) and atomic ZIP/JSON import |
 | `src/lib/attachmentModel.ts` | `EntryAttachment` normalization, owner/path helpers, limits (mirror of website) |
-| `src/lib/attachments.ts` | Picker compression, Storage upload/download, signed-URL cache |
+| `src/lib/attachments.ts` | Picker compression, R2/Supabase upload, dual-read signed-URL cache, combined folder cleanup |
+| `src/lib/mediaGateway.ts` | Cloudflare Worker media client (token/owner fence, upload/sign/delete/exists/list/verify) |
+| `src/lib/mediaMigration.ts` | Copy-first background migration of legacy Supabase photos to R2 (SHA-256/size verification, never deletes originals) |
 | `src/hooks/useAttachmentUrls.ts` | Signed-URL hook tied to the active account scope |
 | `src/lib/theme.ts` | Palette/themes |
 | `src/lib/constants.ts` | Moods, stickers, labels |
@@ -1045,7 +1105,9 @@ Do not “helpfully” publish while waiting.
 | `src/hooks/useSupabaseSync.ts` | Website cloud sync/realtime, timestamp comparison, sign-out pause, media-delete flush |
 | `src/hooks/useAttachmentUrls.ts` | Signed-URL hook tied to the active account scope |
 | `src/lib/supabase.ts` | Supabase client, row mappers, base schema, `upsertEntry` pre-migration fallback |
-| `src/lib/attachments.ts` | Image compression/upload, signed-URL cache, object/folder deletion |
+| `src/lib/attachments.ts` | Image compression, R2/Supabase upload, dual-read signed-URL cache, combined object/folder deletion |
+| `src/lib/mediaGateway.ts` | Cloudflare Worker media client (owner-prefix fence, upload/sign/delete/exists/list/verify) |
+| `src/lib/mediaMigration.ts` | Copy-first background migration of legacy Supabase photos to R2 (SHA-256/size verification, never deletes originals) |
 | `src/lib/attachmentModel.ts` | `EntryAttachment` normalization, owner checks, path helpers, limits |
 | `src/lib/backup.ts` | ZIP v2 backup/import, legacy JSON import, cross-account re-keying, Markdown/PDF export |
 | `src/lib/syncEvents.ts` | Sync trigger + sign-out suspend/resume bridge |
@@ -1060,6 +1122,7 @@ Do not “helpfully” publish while waiting.
 | `SUPABASE_MIGRATION.sql` | Historical schema migration |
 | `SUPABASE_MIGRATION_2.sql` | Historical schema migration |
 | `supabase-attachments-migration.sql` | Additive picture-attachments migration (applied to live project) |
+| `workers/media-gateway/` | Cloudflare Worker `remember-me-media` (token verification, owner-prefix enforcement, signed URLs, R2 binding; Vitest tests) |
 
 ### Build mirror
 
@@ -1069,8 +1132,8 @@ Do not “helpfully” publish while waiting.
 | `C:\rm\android\app\debug.keystore` | Current update/App Links signing identity |
 | `C:\rm\android\app\src\main\AndroidManifest.xml` | Generated App Link intent filter and permissions |
 | `C:\rm\android\app\build\outputs\apk\release\app-release.apk` | Last built release APK |
-| `C:\rm\.env` | Supabase URL/anon key for the build |
-| `C:\rm\run-build-228.cmd`, `C:\rm\run-build-230.cmd` | Detached build wrappers (forced bundle + assemble) with logs `build-228-preview-apk.log`, `build-230-release.log` |
+| `C:\rm\.env` | Supabase URL/anon key plus R2 provider/Worker URL for the build |
+| `C:\rm\run-build-228.cmd`, `C:\rm\run-build-230.cmd`, `C:\rm\run-build-240-preview2.cmd`, `C:\rm\run-build-240.cmd` | Detached build wrappers (forced bundle + assemble) with logs `build-228-preview-apk.log`, `build-230-release.log`, `build-240-preview2.log`, `build-240.log` |
 
 ---
 
@@ -1079,14 +1142,14 @@ Do not “helpfully” publish while waiting.
 1. Read this document fully, then read `AGENTS.md` before touching Expo code.
 2. Check `git status` in both repositories. Do not overwrite uncommitted user work.
 3. Confirm current live state:
-   - `update.json` version/versionCode/hash (currently `2.3.0` / `19` / `0da78303…`)
-   - latest GitHub release `v2.3.0`
+   - `update.json` version/versionCode/hash (currently `2.4.0` / `22` / `a4237979…`)
+   - latest GitHub release `v2.4.0`
    - live letter and MediaFire link
    - App Links verification if auth is involved
 4. Use a dedicated test account and test data only.
 5. If changing the app, follow the preview → test → explicit approval → release workflow.
 6. Never publish a preview.
 7. After any release, verify the live APK hash, the manifest, the updater path, and both repositories' clean/pushed state.
-8. Picture attachments are live on both website and Android (`2.3.0`), and the notebook self-heal is live. Future app changes still require preview → user testing → explicit approval before any version bump, GitHub release, `update.json`, or MediaFire change.
+8. Picture attachments and the R2 photo-storage rollout are live on both website and Android (`2.4.0`), and the notebook self-heal and hardware Back-button fix are live. Real-account migration of Ammu's existing Supabase photos to R2 and any deletion of Supabase originals still need separate explicit owner approval. Future app changes still require preview → user testing → explicit approval before any version bump, GitHub release, `update.json`, or MediaFire change.
 
 Remember why this exists. The software is careful because the journal matters, and the letter and the person it was written for matter more than the release process.
