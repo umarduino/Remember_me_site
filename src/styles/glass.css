@@ -1825,7 +1825,7 @@ html.dark .photo-chip.is-active { color: var(--sage); }
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 10px 10px 10px 12px;
+  padding: 10px 12px;
   border-radius: 16px;
   border: 1px solid color-mix(in srgb, var(--rose) 28%, var(--glass-edge));
   background:
@@ -1864,27 +1864,6 @@ html.dark .photo-chip.is-active { color: var(--sage); }
   letter-spacing: 0.005em;
 }
 
-.photo-note-close {
-  flex-shrink: 0;
-  width: 26px;
-  height: 26px;
-  display: grid;
-  place-items: center;
-  border: none;
-  border-radius: 50%;
-  background: transparent;
-  color: var(--muted);
-  font-size: 18px;
-  line-height: 1;
-  cursor: pointer;
-  transition: background 0.2s var(--ease-out), color 0.2s var(--ease-out);
-}
-
-.photo-note-close:hover {
-  background: color-mix(in srgb, var(--rose) 14%, transparent);
-  color: var(--rose-ink);
-}
-
 html.dark .photo-note {
   border-color: color-mix(in srgb, var(--rose) 30%, rgba(255, 255, 255, 0.12));
   background:
@@ -1900,6 +1879,3 @@ html.dark .photo-note-icon {
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10);
 }
 
-html.dark .photo-note-close:hover {
-  background: color-mix(in srgb, var(--rose) 20%, transparent);
-}

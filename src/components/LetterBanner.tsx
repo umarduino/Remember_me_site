@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { AppMark, DownloadIcon, HeartIcon } from './Icons'
 
-const APK_URL = 'https://www.mediafire.com/file/vlm1818auhuk3v2/RememberMe-2.2.1.apk/file'
+const APK_URL = 'https://www.mediafire.com/file/3kt5k9e1wi4x3r5/RememberMe-2.4.0.apk/file'
 const HIDDEN_KEY = 'rm-letter-tucked-away'
 
 function readHidden() {
@@ -117,7 +117,7 @@ export function LetterBanner() {
           Download the APK
         </a>
         <p className="letter-download-meta">
-          Version 2.2.1 · 88 MB · Android 7.0+
+          Version 2.4.0 · 92 MB · Android 7.0+
           <br />
           Same database as this site, so your entries stay with you.
         </p>
